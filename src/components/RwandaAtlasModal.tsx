@@ -9,10 +9,19 @@ import {
   useMap,
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
-import { Compass, Layers, MapPin, Navigation, Play, X } from 'lucide-react';
+import { Compass, Eye, Layers, MapPin, Navigation, Search, X } from 'lucide-react';
 import { TRACKS } from '../game/data';
 import { RwandaOfficialRoadsLayer } from './RwandaOfficialRoadsLayer';
 import { ElevationGrid, TrackDef, TrackId } from '../game/types';
+import {
+  GMP_ATTRIBUTION_ID,
+  GMP_CACHE_MAX_AGE_MS,
+  WorldLaunchTarget,
+  latLngValue,
+  readCachedJson,
+  reportIfQuotaError,
+  writeCachedJson,
+} from './googleMapsHelpers';
 
 interface RwandaAtlasModalProps {
   open: boolean;
@@ -20,7 +29,7 @@ interface RwandaAtlasModalProps {
   onClose: () => void;
   onSelectTrack: (trackId: TrackId, mode: 'race' | 'explore') => void;
   onElevationSynced?: (grid: ElevationGrid) => void;
-  onExploreWorld?: () => void;
+  onExploreWorld?: (target?: WorldLaunchTarget) => void;
 }
 
 interface NearbyLandmarkItem {
@@ -30,6 +39,7 @@ interface NearbyLandmarkItem {
 
 const ELEV_CACHE_PREFIX = 'rwanda_racing_x_elev_';
 const LANDMARK_CACHE_PREFIX = 'rwanda_racing_x_landmarks_';
+const TRACK_PLACES_CACHE_KEY = 'rwanda_atlas_places_v1';
 
 export function loadCachedElevationGrid(trackId: TrackId): ElevationGrid | null {
   try {
@@ -43,6 +53,10 @@ export function loadCachedElevationGrid(trackId: TrackId): ElevationGrid | null 
       Array.isArray(parsed.samplesM) &&
       parsed.samplesM.length === parsed.cols * parsed.rows
     ) {
+      if (typeof parsed.fetchedAt === 'number' && Date.now() - parsed.fetchedAt > GMP_CACHE_MAX_AGE_MS) {
+        window.localStorage.removeItem(`${ELEV_CACHE_PREFIX}${trackId}`);
+        return null;
+      }
       return parsed;
     }
   } catch {
@@ -169,6 +183,7 @@ function DestinationMarker({
  */
 function RwandaMapContent({
   selectedTrack,
+  customTarget,
   onSelectTrackId,
   onLaunch,
   onRouteUpdate,
@@ -176,8 +191,10 @@ function RwandaMapContent({
   onSyncStateChange,
   onElevationSynced,
   onLandmarksLoaded,
+  onResolvedLocationChange,
 }: {
   selectedTrack: TrackDef;
+  customTarget: WorldLaunchTarget | null;
   onSelectTrackId: (id: TrackId) => void;
   onLaunch: (trackId: TrackId, mode: 'race' | 'explore') => void;
   onRouteUpdate: (summary: RouteSummary | null, err: string | null) => void;
@@ -185,13 +202,17 @@ function RwandaMapContent({
   onSyncStateChange: (state: { loading: boolean; message: string | null; grid: ElevationGrid | null }) => void;
   onElevationSynced?: (grid: ElevationGrid) => void;
   onLandmarksLoaded: (trackId: TrackId, items: NearbyLandmarkItem[]) => void;
+  onResolvedLocationChange: (loc: WorldLaunchTarget | null) => void;
 }) {
   const map = useMap();
   const placesLib = useMapsLibrary('places');
   const routesLib = useMapsLibrary('routes');
   const elevationLib = useMapsLibrary('elevation');
 
-  const [resolved, setResolved] = useState<Record<string, ResolvedLocation>>({});
+  const [resolved, setResolved] = useState<Record<string, ResolvedLocation>>(() => {
+    const cached = readCachedJson<{ locations: Record<string, ResolvedLocation>; fetchedAt: number }>(TRACK_PLACES_CACHE_KEY);
+    return cached?.locations ?? {};
+  });
   const fetchedPlacesRef = useRef(false);
   const polylinesRef = useRef<PolylineHandle[]>([]);
   const lastRouteKeyRef = useRef<string | null>(null);
@@ -200,24 +221,32 @@ function RwandaMapContent({
   const onSyncStateChangeRef = useRef(onSyncStateChange);
   const onElevationSyncedRef = useRef(onElevationSynced);
   const onLandmarksLoadedRef = useRef(onLandmarksLoaded);
+  const onResolvedLocationChangeRef = useRef(onResolvedLocationChange);
 
   useEffect(() => {
     onRouteUpdateRef.current = onRouteUpdate;
     onSyncStateChangeRef.current = onSyncStateChange;
     onElevationSyncedRef.current = onElevationSynced;
     onLandmarksLoadedRef.current = onLandmarksLoaded;
+    onResolvedLocationChangeRef.current = onResolvedLocationChange;
   });
 
-  // Resolve real Rwanda place coordinates via Places API (New) once per mount
+  // Resolve real Rwanda place coordinates via Places API (New) once per 30 days
   useEffect(() => {
     if (!placesLib || fetchedPlacesRef.current) return;
+    const missingTracks = TRACKS.filter((t) => !resolved[t.id]);
+    if (missingTracks.length === 0) {
+      fetchedPlacesRef.current = true;
+      return;
+    }
     fetchedPlacesRef.current = true;
     let cancelled = false;
 
     const loadAll = async () => {
-      const next: Record<string, ResolvedLocation> = {};
+      const next: Record<string, ResolvedLocation> = { ...resolved };
+      let changed = false;
       await Promise.all(
-        TRACKS.map(async (track) => {
+        missingTracks.map(async (track) => {
           try {
             const { places } = await placesLib.Place.searchByText({
               textQuery: track.searchQuery,
@@ -225,21 +254,23 @@ function RwandaMapContent({
               maxResultCount: 1,
             });
             const p = places?.[0];
-            if (p?.location) {
+            const pt = latLngValue(p?.location);
+            if (pt) {
               next[track.id] = {
-                lat: p.location.lat(),
-                lng: p.location.lng(),
+                lat: pt.lat,
+                lng: pt.lng,
                 displayName: p.displayName ?? track.name,
               };
+              changed = true;
             }
           } catch (err: unknown) {
-            const msg = String(err);
-            if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('OVER_QUERY_LIMIT') || msg.includes('429')) {
-              window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-            }
+            reportIfQuotaError(err);
           }
         })
       );
+      if (changed) {
+        writeCachedJson(TRACK_PLACES_CACHE_KEY, { locations: next, fetchedAt: Date.now() });
+      }
       if (!cancelled) {
         setResolved(next);
       }
@@ -252,9 +283,23 @@ function RwandaMapContent({
   }, [placesLib]);
 
   const originLoc = resolved['kigali_sprint'];
-  const destLoc = resolved[selectedTrack.id];
+  const activeDestLoc = customTarget
+    ? { lat: customTarget.lat, lng: customTarget.lng, displayName: customTarget.label ?? 'Selected place' }
+    : resolved[selectedTrack.id];
   const originKey = originLoc ? `${originLoc.lat},${originLoc.lng}` : '';
-  const destKey = destLoc ? `${destLoc.lat},${destLoc.lng}` : '';
+  const destKey = activeDestLoc ? `${activeDestLoc.lat},${activeDestLoc.lng}` : '';
+
+  useEffect(() => {
+    if (activeDestLoc) {
+      onResolvedLocationChangeRef.current({
+        lat: activeDestLoc.lat,
+        lng: activeDestLoc.lng,
+        label: activeDestLoc.displayName,
+      });
+    } else {
+      onResolvedLocationChangeRef.current(null);
+    }
+  }, [activeDestLoc?.lat, activeDestLoc?.lng, activeDestLoc?.displayName]);
 
   // Compute real driving route from Kigali to selected province destination
   useEffect(() => {
@@ -265,7 +310,7 @@ function RwandaMapContent({
       return;
     }
 
-    if (selectedTrack.id === 'kigali_sprint') {
+    if (selectedTrack.id === 'kigali_sprint' && !customTarget) {
       map.panTo({ lat: originLoc.lat, lng: originLoc.lng });
       map.setZoom(13);
       onRouteUpdateRef.current(null, null);
@@ -279,7 +324,7 @@ function RwandaMapContent({
     let cancelled = false;
     routesLib.Route.computeRoutes({
       origin: { lat: originLoc.lat, lng: originLoc.lng },
-      destination: { lat: destLoc.lat, lng: destLoc.lng },
+      destination: { lat: activeDestLoc.lat, lng: activeDestLoc.lng },
       travelMode: 'DRIVING',
       fields: ['path', 'distanceMeters', 'durationMillis', 'viewport'],
     })
@@ -321,7 +366,7 @@ function RwandaMapContent({
     return () => {
       cancelled = true;
     };
-  }, [map, routesLib, originKey, destKey, selectedTrack.id]);
+  }, [map, routesLib, originKey, destKey, selectedTrack.id, customTarget]);
 
   // On-demand Google Elevation API 10x10 grid + real nearby landmarks sync
   useEffect(() => {
@@ -488,13 +533,218 @@ function RwandaMapContent({
             key={track.id}
             track={track}
             position={{ lat: loc.lat, lng: loc.lng }}
-            selected={selectedTrack.id === track.id}
+            selected={!customTarget && selectedTrack.id === track.id}
             onSelect={() => onSelectTrackId(track.id)}
             onLaunch={(mode) => onLaunch(track.id, mode)}
           />
         );
       })}
+      {customTarget && (
+        <AdvancedMarker position={{ lat: customTarget.lat, lng: customTarget.lng }} title={customTarget.label ?? 'Selected place'}>
+          <Pin background="#10b981" borderColor="#ecfdf5" glyphColor="#022c22" scale={1.3} />
+        </AdvancedMarker>
+      )}
     </>
+  );
+}
+
+/**
+ * Live Places API (New) search bar inside the Atlas modal (debounced, session-token reused).
+ */
+function AtlasPlaceSearch({
+  onSelect,
+}: {
+  onSelect: (target: WorldLaunchTarget) => void;
+}) {
+  const placesLib = useMapsLibrary('places');
+  const map = useMap();
+  const [query, setQuery] = useState('');
+  const [items, setItems] = useState<Array<{ id: string; text: string; suggestion: any }>>([]);
+  const tokenRef = useRef<any>(null);
+
+  useEffect(() => {
+    if (!placesLib?.AutocompleteSuggestion) return;
+    const trimmed = query.trim();
+    if (trimmed.length < 3) {
+      setItems([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        if (!tokenRef.current) tokenRef.current = new placesLib.AutocompleteSessionToken();
+        const res = await placesLib.AutocompleteSuggestion.fetchAutocompleteSuggestions({
+          input: trimmed,
+          sessionToken: tokenRef.current,
+          includedRegionCodes: ['rw'],
+          language: 'en',
+          region: 'RW',
+        });
+        if (cancelled) return;
+        setItems(
+          (res?.suggestions ?? [])
+            .filter((s: any) => s?.placePrediction)
+            .slice(0, 5)
+            .map((s: any) => ({
+              id: s.placePrediction.placeId || s.placePrediction.text?.text || '',
+              text: s.placePrediction.text?.text || '',
+              suggestion: s,
+            }))
+        );
+      } catch (err) {
+        if (!cancelled) {
+          reportIfQuotaError(err);
+          setItems([]);
+        }
+      }
+    }, 280);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [placesLib, query]);
+
+  const pick = async (item: { id: string; text: string; suggestion: any }) => {
+    try {
+      const place = item.suggestion.placePrediction.toPlace();
+      await place.fetchFields({ fields: ['displayName', 'location', 'viewport'] });
+      tokenRef.current = null;
+      const pt = latLngValue(place.location);
+      setItems([]);
+      setQuery(place.displayName || item.text);
+      if (pt) {
+        onSelect({ lat: pt.lat, lng: pt.lng, label: place.displayName || item.text });
+        if (map) {
+          map.panTo(pt);
+          map.setZoom(14);
+        }
+      }
+    } catch (err) {
+      tokenRef.current = null;
+      reportIfQuotaError(err);
+    }
+  };
+
+  return (
+    <div className="absolute top-3 left-3 z-10 w-[min(320px,calc(100%-24px))]">
+      <div className="flex items-center gap-2 rounded-lg border border-white/20 bg-[#07111d]/92 px-3 py-2 shadow-xl backdrop-blur-md">
+        <Search className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search any real Rwanda place..."
+          className="w-full bg-transparent text-xs text-white outline-none placeholder:text-slate-400"
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => { setQuery(''); setItems([]); }}
+            className="text-slate-400 hover:text-white cursor-pointer"
+            aria-label="Clear search"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+      {items.length > 0 && (
+        <div className="mt-1 rounded-lg border border-white/15 bg-[#07111d]/95 overflow-hidden divide-y divide-white/10 shadow-xl">
+          {items.map((item) => (
+            <button
+              key={item.id || item.text}
+              type="button"
+              onClick={() => void pick(item)}
+              className="w-full text-left px-3 py-2 text-[11px] text-slate-100 hover:bg-amber-500/20 flex items-center gap-1.5 cursor-pointer"
+            >
+              <MapPin className="w-3 h-3 text-amber-300 shrink-0" />
+              <span className="truncate">{item.text}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Interactive Google Street View preview inside the Atlas modal.
+ */
+function AtlasStreetViewPane({
+  target,
+  onClose,
+}: {
+  target: WorldLaunchTarget;
+  onClose: () => void;
+}) {
+  const svLib = useMapsLibrary('streetView');
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [state, setState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
+
+  useEffect(() => {
+    if (!svLib || !hostRef.current) return;
+    let cancelled = false;
+    setState('loading');
+    const svc = new svLib.StreetViewService();
+    svc.getPanorama({
+      location: { lat: target.lat, lng: target.lng },
+      radius: 2500,
+      source: svLib.StreetViewSource?.OUTDOOR ?? 'outdoor',
+    })
+      .then((res: any) => {
+        if (cancelled || !hostRef.current) return;
+        const pos = latLngValue(res?.data?.location?.latLng);
+        if (!pos) {
+          setState('unavailable');
+          return;
+        }
+        new svLib.StreetViewPanorama(hostRef.current, {
+          position: pos,
+          pov: { heading: 0, pitch: 2 },
+          zoom: 1,
+          addressControl: true,
+          linksControl: true,
+          fullscreenControl: false,
+        });
+        setState('ready');
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        reportIfQuotaError(err);
+        setState('unavailable');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [svLib, target.lat, target.lng]);
+
+  return (
+    <div className="absolute inset-0 z-20 flex flex-col bg-[#08121b]">
+      <div className="flex items-center justify-between px-4 py-2 border-b border-white/10">
+        <div className="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
+          <Eye className="w-3.5 h-3.5" /> Street View · {target.label ?? 'Rwanda'}
+        </div>
+        <button type="button" onClick={onClose} className="p-1.5 rounded hover:bg-white/10 text-slate-300 cursor-pointer" aria-label="Close Street View">
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+      <div className="relative flex-1 min-h-0">
+        <div ref={hostRef} className="w-full h-full" />
+        {state === 'loading' && (
+          <div className="absolute inset-0 flex items-center justify-center bg-[#08121b]/90 text-xs text-slate-300">
+            Checking real Street View imagery...
+          </div>
+        )}
+        {state === 'unavailable' && (
+          <div className="absolute inset-0 flex items-center justify-center bg-[#08121b] p-6 text-center">
+            <div>
+              <Eye className="w-8 h-8 text-amber-300 mx-auto mb-2" />
+              <div className="text-sm font-semibold text-white">No Street View capture nearby</div>
+              <p className="text-xs text-slate-400 mt-1">Street View is available mainly along key Kigali roads and highways.</p>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -507,6 +757,9 @@ export function RwandaAtlasModal({
   onExploreWorld,
 }: RwandaAtlasModalProps) {
   const [selectedId, setSelectedId] = useState<TrackId>(currentTrackId);
+  const [customTarget, setCustomTarget] = useState<WorldLaunchTarget | null>(null);
+  const [resolvedTarget, setResolvedTarget] = useState<WorldLaunchTarget | null>(null);
+  const [streetViewOpen, setStreetViewOpen] = useState(false);
   const [routeSummary, setRouteSummary] = useState<RouteSummary | null>(null);
   const [routeError, setRouteError] = useState<string | null>(null);
   const [mapTypeId, setMapTypeId] = useState<'hybrid' | 'roadmap' | 'terrain'>('hybrid');
@@ -595,9 +848,9 @@ export function RwandaAtlasModal({
                 <button
                   key={track.id}
                   type="button"
-                  onClick={() => setSelectedId(track.id)}
+                  onClick={() => { setCustomTarget(null); setStreetViewOpen(false); setSelectedId(track.id); }}
                   className={`w-full text-left p-3 rounded-lg border transition-colors cursor-pointer ${
-                    active
+                    active && !customTarget
                       ? 'bg-amber-500/15 border-amber-400/70'
                       : 'bg-white/[0.03] border-white/10 hover:bg-white/[0.07]'
                   }`}
@@ -660,7 +913,7 @@ export function RwandaAtlasModal({
                   apiKey={MAPS_API_KEY}
                   language="en"
                   region="RW"
-                  libraries={['marker', 'places', 'routes', 'elevation']}
+                  libraries={['marker', 'places', 'routes', 'elevation', 'streetView']}
                 >
                   <GoogleMap
                     style={{ width: '100%', height: '100%' }}
@@ -673,12 +926,23 @@ export function RwandaAtlasModal({
                     mapTypeControl={false}
                     streetViewControl={false}
                     fullscreenControl={false}
-                    internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+                    internalUsageAttributionIds={[GMP_ATTRIBUTION_ID]}
                   >
                     <RwandaOfficialRoadsLayer />
+                    <AtlasPlaceSearch
+                      onSelect={(target) => {
+                        setStreetViewOpen(false);
+                        setCustomTarget(target);
+                      }}
+                    />
                     <RwandaMapContent
                       selectedTrack={selectedTrack}
-                      onSelectTrackId={setSelectedId}
+                      customTarget={customTarget}
+                      onSelectTrackId={(id) => {
+                        setCustomTarget(null);
+                        setStreetViewOpen(false);
+                        setSelectedId(id);
+                      }}
                       onLaunch={(id, mode) => {
                         onSelectTrack(id, mode);
                         onClose();
@@ -697,8 +961,12 @@ export function RwandaAtlasModal({
                       onLandmarksLoaded={(trackId, items) => {
                         setLandmarksByTrack((prev) => ({ ...prev, [trackId]: items }));
                       }}
+                      onResolvedLocationChange={setResolvedTarget}
                     />
                   </GoogleMap>
+                  {streetViewOpen && resolvedTarget && (
+                    <AtlasStreetViewPane target={resolvedTarget} onClose={() => setStreetViewOpen(false)} />
+                  )}
                 </APIProvider>
               ) : (
                 <div className="w-full h-full flex items-center justify-center bg-[#101c26] p-6 text-center">
@@ -721,7 +989,7 @@ export function RwandaAtlasModal({
                 <Navigation className="w-4 h-4 text-amber-400 shrink-0" />
                 <div className="min-w-0">
                   <div>
-                    <span className="font-semibold text-white">{selectedTrack.name}</span>
+                    <span className="font-semibold text-white">{customTarget?.label ?? selectedTrack.name}</span>
                     {routeSummary ? (
                       <span className="ml-2 text-amber-300 font-mono-num">
                         {routeSummary.distanceKm} km · ~{routeSummary.durationMin} min drive from Kigali
@@ -729,7 +997,7 @@ export function RwandaAtlasModal({
                     ) : routeError ? (
                       <span className="ml-2 text-slate-400">{routeError}</span>
                     ) : (
-                      <span className="ml-2 text-slate-400">{selectedTrack.provinceLabel}</span>
+                      <span className="ml-2 text-slate-400">{customTarget ? 'Custom search destination' : selectedTrack.provinceLabel}</span>
                     )}
                   </div>
                   {syncMessage && (
@@ -740,6 +1008,20 @@ export function RwandaAtlasModal({
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {MAPS_API_KEY && resolvedTarget && (
+                  <button
+                    type="button"
+                    onClick={() => setStreetViewOpen((v) => !v)}
+                    className={`px-3 py-2 text-xs font-semibold rounded-lg border flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                      streetViewOpen
+                        ? 'border-sky-300 bg-sky-500/25 text-sky-100'
+                        : 'border-white/20 bg-white/5 text-slate-100 hover:bg-white/10'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    {streetViewOpen ? 'Map View' : 'Street View'}
+                  </button>
+                )}
                 {MAPS_API_KEY && (
                   <button
                     type="button"
@@ -759,7 +1041,7 @@ export function RwandaAtlasModal({
                   type="button"
                   onClick={() => {
                     onClose();
-                    if (onExploreWorld) onExploreWorld();
+                    if (onExploreWorld) onExploreWorld(resolvedTarget ?? undefined);
                     else onSelectTrack(selectedTrack.id, 'explore');
                   }}
                   className="px-5 py-2 text-xs font-bold rounded-lg bg-emerald-400 text-slate-950 hover:bg-emerald-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"

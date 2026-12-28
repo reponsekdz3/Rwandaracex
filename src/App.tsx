@@ -23,6 +23,7 @@ import { Minimap } from './components/Minimap';
 import { GarageModal } from './components/GarageModal';
 import { RwandaAtlasModal, loadCachedElevationGrid } from './components/RwandaAtlasModal';
 import { RwandaImmersiveWorld } from './components/RwandaImmersiveWorld';
+import { WorldLaunchTarget } from './components/googleMapsHelpers';
 
 const INITIAL_HUD: HudSnapshot = {
   gameState: 'title',
@@ -154,6 +155,7 @@ export default function App() {
   const [garageOpen, setGarageOpen] = useState(false);
   const [atlasOpen, setAtlasOpen] = useState(false);
   const [immersiveOpen, setImmersiveOpen] = useState(false);
+  const [immersiveTarget, setImmersiveTarget] = useState<WorldLaunchTarget | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [selectedTitleTrack, setSelectedTitleTrack] = useState<TrackId>('kigali_sprint');
@@ -878,14 +880,21 @@ export default function App() {
         onUpdateSave={updateSave}
         onClose={() => setGarageOpen(false)}
       />
-      <RwandaImmersiveWorld open={immersiveOpen} onClose={() => setImmersiveOpen(false)} />
+      <RwandaImmersiveWorld
+        open={immersiveOpen}
+        initialTarget={immersiveTarget}
+        onClose={() => setImmersiveOpen(false)}
+      />
       <RwandaAtlasModal
         open={atlasOpen}
         currentTrackId={hud.trackId}
         onClose={() => setAtlasOpen(false)}
         onSelectTrack={handleAtlasLaunch}
         onElevationSynced={(grid) => engineRef.current?.applyElevationGrid(grid)}
-        onExploreWorld={() => setImmersiveOpen(true)}
+        onExploreWorld={(target) => {
+          setImmersiveTarget(target ?? null);
+          setImmersiveOpen(true);
+        }}
       />
     </div>
   );
