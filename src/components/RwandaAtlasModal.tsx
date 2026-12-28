@@ -11,6 +11,7 @@ import {
 } from '@vis.gl/react-google-maps';
 import { Compass, Layers, MapPin, Navigation, Play, X } from 'lucide-react';
 import { TRACKS } from '../game/data';
+import { RwandaOfficialRoadsLayer } from './RwandaOfficialRoadsLayer';
 import { ElevationGrid, TrackDef, TrackId } from '../game/types';
 
 interface RwandaAtlasModalProps {
@@ -663,6 +664,7 @@ export function RwandaAtlasModal({
                     fullscreenControl={false}
                     internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
                   >
+                    <RwandaOfficialRoadsLayer />
                     <RwandaMapContent
                       selectedTrack={selectedTrack}
                       onSelectTrackId={setSelectedId}
