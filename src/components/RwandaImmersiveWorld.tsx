@@ -12,6 +12,9 @@ type PlayerState = { lat: number; lng: number; heading: number; mode: TravelMode
 const MAPS_KEY = (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
 const CESIUM_VERSION = '1.144';
 const ROAD_SERVICE = 'https://geodata.rw/server/rest/services/basemap/Road_network/MapServer/0/query';
+const KIGALI_BUILDINGS = 'https://services7.arcgis.com/htgaiKX6RV2DDGgK/ArcGIS/rest/services/Kigali_Building_Use__Parcels_Zoning/FeatureServer/0/query';
+const OSM_OVERPASS = 'https://overpass-api.de/api/interpreter';
+const PEDESTRIAN_MODEL = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMan/glTF-Binary/CesiumMan.glb';
 const DISTRICT_SERVICE = 'https://gis-server.statistics.gov.rw/server/rest/services/Hosted/District_Boundary_2022/FeatureServer/0/query';
 const VEHICLES: Partial<Record<TravelMode, { uri: string; scale: number }>> = {
   moto: { uri: 'https://cdn.3dassets.dev/assets/18683/v1/model.glb', scale: 0.95 },
@@ -196,6 +199,13 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
   const playerModel = useRef<any>(null);
   const routeEntity = useRef<any>(null);
   const roadSource = useRef<any>(null);
+  const buildingSource = useRef<any>(null);
+  const buildingExtent = useRef('');
+  const osmRoadEntities = useRef<any[]>([]);
+  const waterEntities = useRef<any[]>([]);
+  const ambientActors = useRef<Array<{ entity: any; path: GeoPoint[]; distance: number; speed: number; kind: 'person' | 'vehicle' }>>([]);
+  const lastOsmSync = useRef(0);
+  const osmExtent = useRef('');
   const districtSource = useRef<any>(null);
   const adminSources = useRef<Partial<Record<AdminLayerKey, any>>>({});
   const adminExtents = useRef<Partial<Record<AdminLayerKey, string>>>({});
@@ -336,6 +346,131 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
     return next;
   };
 
+
+  const loadKigaliBuildings = async (v: any, C: any, signal: AbortSignal) => {
+    const rect = v.camera.computeViewRectangle(C.Ellipsoid.WGS84);
+    if (!rect) return;
+    const west = C.Math.toDegrees(rect.west), south = C.Math.toDegrees(rect.south);
+    const east = C.Math.toDegrees(rect.east), north = C.Math.toDegrees(rect.north);
+    // The verified building-footprint dataset covers Kigali City only.
+    if (west < 29.72 || east > 30.04 || south < -2.08 || north > -1.78 || east - west > 0.09 || north - south > 0.09) return;
+    const extent = [west, south, east, north].map((n) => n.toFixed(4)).join(',');
+    if (buildingExtent.current === extent) return;
+    buildingExtent.current = extent;
+    const params = new URLSearchParams({
+      where: '1=1', outFields: '*', returnGeometry: 'true', outSR: '4326',
+      inSR: '4326', geometry: extent, geometryType: 'esriGeometryEnvelope',
+      spatialRel: 'esriSpatialRelIntersects', resultRecordCount: '1800', f: 'geojson',
+    });
+    const response = await fetch(KIGALI_BUILDINGS + '?' + params.toString(), { signal });
+    if (!response.ok) throw new Error('Kigali building footprint service returned ' + response.status);
+    const data = await response.json();
+    if (data.error || !Array.isArray(data.features)) throw new Error(data.error?.message || 'Kigali building footprints unavailable.');
+    const source = await C.GeoJsonDataSource.load(data, { clampToGround: true });
+    if (signal.aborted) return;
+    source.entities.values.forEach((entity: any) => {
+      if (!entity.polygon) return;
+      const props = entity.properties?.getValue?.(C.JulianDate.now()) || {};
+      const heightKey = Object.keys(props).find((key) => /height/i.test(key) && Number.isFinite(Number(props[key])));
+      const floorsKey = Object.keys(props).find((key) => /floor/i.test(key) && Number.isFinite(Number(props[key])));
+      const measuredHeight = heightKey ? Number(props[heightKey]) : 0;
+      const floors = floorsKey ? Number(props[floorsKey]) : 0;
+      // Footprint is observed data; height is only extruded when the source provides an estimate.
+      if (measuredHeight > 0) entity.polygon.extrudedHeight = measuredHeight;
+      else if (floors > 0) entity.polygon.extrudedHeight = floors * 3.1;
+      entity.polygon.material = C.Color.fromCssColorString('#c8b9a5').withAlpha(0.82);
+      entity.polygon.outline = true;
+      entity.polygon.outlineColor = C.Color.fromCssColorString('#f1e8d9').withAlpha(0.42);
+    });
+    if (buildingSource.current) v.dataSources.remove(buildingSource.current, true);
+    buildingSource.current = source;
+    await v.dataSources.add(source);
+  };
+
+  const loadOsmStreetsWaterAndLife = async (v: any, C: any, signal: AbortSignal) => {
+    const rect = v.camera.computeViewRectangle(C.Ellipsoid.WGS84);
+    if (!rect) return;
+    const west = C.Math.toDegrees(rect.west), south = C.Math.toDegrees(rect.south);
+    const east = C.Math.toDegrees(rect.east), north = C.Math.toDegrees(rect.north);
+    if (east - west > 0.18 || north - south > 0.18) return;
+    const extent = [west, south, east, north].map((n) => n.toFixed(4)).join(',');
+    if (osmExtent.current === extent) return;
+    osmExtent.current = extent;
+    const bbox = [south, west, north, east].join(',');
+    const query = '[out:json][timeout:18];(way["highway"](' + bbox + ');way["natural"="water"](' + bbox + ');way["waterway"~"river|stream|canal"](' + bbox + '););out tags geom 650;';
+    const response = await fetch(OSM_OVERPASS, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' }, body: 'data=' + encodeURIComponent(query), signal });
+    if (!response.ok) throw new Error('OpenStreetMap detailed street service returned ' + response.status);
+    const data = await response.json();
+    const ways = (data.elements || []).filter((item: any) => item.type === 'way' && Array.isArray(item.geometry) && item.geometry.length > 1);
+    if (signal.aborted) return;
+
+    osmRoadEntities.current.forEach((entity) => v.entities.remove(entity));
+    waterEntities.current.forEach((entity) => v.entities.remove(entity));
+    ambientActors.current.forEach((actor) => v.entities.remove(actor.entity));
+    osmRoadEntities.current = []; waterEntities.current = []; ambientActors.current = [];
+
+    const vehiclePaths: GeoPoint[][] = [];
+    const footPaths: GeoPoint[][] = [];
+    for (const way of ways) {
+      const points = way.geometry.map((point: any) => ({ lat: Number(point.lat), lng: Number(point.lon) }));
+      const tags = way.tags || {};
+      if (tags.highway) {
+        const foot = ['footway', 'path', 'pedestrian', 'steps', 'living_street'].includes(tags.highway);
+        const roadColor = foot ? '#b7c5d4' : '#c5cbd3';
+        const road = v.entities.add({
+          polyline: {
+            positions: C.Cartesian3.fromDegreesArray(points.flatMap((point: GeoPoint) => [point.lng, point.lat])),
+            width: foot ? 2.2 : (tags.highway === 'primary' || tags.highway === 'trunk' ? 4.2 : 3),
+            clampToGround: true,
+            material: new C.PolylineGlowMaterialProperty({ color: C.Color.fromCssColorString(roadColor).withAlpha(0.82), glowPower: 0.08 }),
+          },
+          properties: { osmName: tags.name || tags.highway, osmType: tags.highway },
+        });
+        osmRoadEntities.current.push(road);
+        if (points.length > 3) (foot ? footPaths : vehiclePaths).push(points);
+      } else if ((tags.natural === 'water' || tags.waterway) && points.length >= 4) {
+        const closed = points.length > 3 && distance(points[0], points[points.length - 1]) < 4;
+        if (tags.natural === 'water' && closed) {
+          const ring = points.slice(0, -1);
+          let material: any = C.Color.fromCssColorString('#258db5').withAlpha(0.68);
+          try {
+            material = C.Material.fromType(C.Material.WaterType || 'Water', {
+              baseWaterColor: new C.Color(0.035, 0.28, 0.42, 0.86),
+              blendColor: new C.Color(0.02, 0.18, 0.27, 0.72),
+              specularMap: window.CESIUM_BASE_URL + 'Assets/Textures/waterNormals.jpg',
+              frequency: 650, animationSpeed: 0.018, amplitude: 1.2,
+            });
+          } catch { /* retain translucent real water footprint */ }
+          const water = v.entities.add({
+            polygon: { hierarchy: C.Cartesian3.fromDegreesArray(ring.flatMap((point: GeoPoint) => [point.lng, point.lat])), material, outline: true, outlineColor: C.Color.fromCssColorString('#8bd5ed').withAlpha(0.5), height: 0 },
+            properties: { waterName: tags.name || tags.water || 'Mapped water body' },
+          });
+          waterEntities.current.push(water);
+        } else if (tags.waterway) {
+          const river = v.entities.add({
+            polyline: { positions: C.Cartesian3.fromDegreesArray(points.flatMap((point: GeoPoint) => [point.lng, point.lat])), width: tags.waterway === 'river' ? 5 : 2.5, clampToGround: true, material: C.Color.fromCssColorString('#48b9dc').withAlpha(0.72) },
+          });
+          waterEntities.current.push(river);
+        }
+      }
+    }
+
+    const addMovingActor = (path: GeoPoint[], kind: 'person' | 'vehicle', index: number) => {
+      if (path.length < 2) return;
+      const start = (index * 0.19) % 0.82;
+      const point = path[Math.min(path.length - 1, Math.floor(start * (path.length - 1)))];
+      const uri = kind === 'person' ? PEDESTRIAN_MODEL : (index % 2 ? VEHICLES.moto!.uri : VEHICLES.car!.uri);
+      const actor = v.entities.add({
+        position: C.Cartesian3.fromDegrees(point.lng, point.lat, kind === 'person' ? 0.1 : 0.25),
+        model: { uri, scale: kind === 'person' ? 1.0 : 0.72, minimumPixelSize: kind === 'person' ? 18 : 24, maximumScale: 45, runAnimations: true },
+      });
+      ambientActors.current.push({ entity: actor, path, distance: start * path.length * 12, speed: kind === 'person' ? 1.1 + (index % 3) * 0.25 : 5 + (index % 4) * 2, kind });
+    };
+    footPaths.slice(0, 4).forEach((path, index) => addMovingActor(path, 'person', index));
+    vehiclePaths.filter((path) => path.length > 5).slice(0, 5).forEach((path, index) => addMovingActor(path, 'vehicle', index));
+    v.scene.requestRender();
+  };
+
   const loadRoads = async (v: any, C: any, signal: AbortSignal) => {
     const rect = v.camera.computeViewRectangle(C.Ellipsoid.WGS84);
     if (!rect) return;
@@ -428,6 +563,8 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
         setStatus('Streaming official Rwanda administrative boundaries and roads...');
         void loadDistricts(v, C, controller.signal).catch((e) => console.warn('[Discover Rwanda] NISR boundaries:', e));
         void loadRoads(v, C, controller.signal).catch((e) => console.warn('[Discover Rwanda] Rwanda road network:', e));
+        void loadKigaliBuildings(v, C, controller.signal).catch((e) => console.warn('[Discover Rwanda] Kigali buildings:', e));
+        void loadOsmStreetsWaterAndLife(v, C, controller.signal).catch((e) => console.warn('[Discover Rwanda] detailed OSM layer:', e));
         (Object.keys(ADMIN_LAYERS) as AdminLayerKey[]).filter((key) => adminVisibleRef.current[key]).forEach((key) => {
           void loadAdminLayer(v, C, key, controller.signal).catch((e) => console.warn('[Discover Rwanda] ' + key + ' boundaries:', e));
         });
@@ -514,6 +651,18 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
           v.camera.setView({
             destination: C.Cartesian3.fromDegrees(camLng, camLat, ground + MODES[p.mode].height),
             orientation: { heading: p.heading, pitch: p.mode === 'walk' || p.mode === 'run' ? -0.025 : -0.16, roll: 0 },
+          });
+          ambientActors.current.forEach((actor) => {
+            const path = actor.path;
+            if (path.length < 2) return;
+            actor.distance = (actor.distance + actor.speed * dt) % Math.max(1, (path.length - 1) * 12);
+            const segment = Math.min(path.length - 2, Math.floor(actor.distance / 12));
+            const blend = (actor.distance / 12) - segment;
+            const a = path[segment], b = path[segment + 1];
+            const lat = a.lat + (b.lat - a.lat) * blend, lng = a.lng + (b.lng - a.lng) * blend;
+            const position = C.Cartesian3.fromDegrees(lng, lat, actor.kind === 'person' ? 0.12 : 0.22);
+            actor.entity.position = position;
+            actor.entity.orientation = C.Transforms.headingPitchRollQuaternion(position, new C.HeadingPitchRoll(Math.atan2((b.lng - a.lng) * Math.cos(lat * Math.PI / 180), b.lat - a.lat), 0, 0));
           });
           if (now - lastWeatherSync.current > 900000) {
             lastWeatherSync.current = now;
