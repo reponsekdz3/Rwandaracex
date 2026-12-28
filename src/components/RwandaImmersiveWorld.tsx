@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { RwandaSoftwareWorld } from './RwandaSoftwareWorld';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bike, CarFront, Compass, Eye, Footprints, Layers, LocateFixed, MapPin, Mountain, Pause, Play, RotateCcw, Search, Sparkles, X } from 'lucide-react';
 import {
   GeoPoint,
@@ -308,6 +309,7 @@ export function RwandaImmersiveWorld({
   const beaconEntities = useRef<Map<string, any>>(new Map());
   const sessionTokenRef = useRef<any>(null);
   const [ready, setReady] = useState(false);
+  const [softwareMode, setSoftwareMode] = useState(false);
   const [status, setStatus] = useState('Preparing the Rwanda world...');
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<TravelMode>('walk');
@@ -644,6 +646,10 @@ export function RwandaImmersiveWorld({
       if (host.current) host.current.style.visibility = 'hidden';
       return;
     }
+    if (softwareMode) {
+      if (host.current) host.current.style.visibility = 'hidden';
+      return;
+    }
     if (host.current) host.current.style.visibility = 'visible';
     if (viewer.current || !host.current) return;
     if (viewer.current) { viewer.current.resize?.(); viewer.current.scene.requestRender?.(); return; }
@@ -734,83 +740,45 @@ export function RwandaImmersiveWorld({
         });
         void fetchLocalWeather(player.current.lat, player.current.lng, controller.signal).catch((e) => setWeatherError(e instanceof Error ? e.message : 'Weather unavailable.'));
 
-        if (C.RequestScheduler?.requestsByServer) {
-          C.RequestScheduler.requestsByServer['tile.googleapis.com:443'] = 18;
-        }
+        // The world is a geographic terrain simulation, not a streamed Google photogrammetry scene.
+        // ArcGIS elevation tiles tessellate the full globe; OSM and Rwanda GIS supply mapped objects.
+        v.scene.globe.show = true;
+        v.scene.verticalExaggeration = 1.3;
+        v.scene.globe.maximumScreenSpaceError = window.innerWidth < 768 ? 2.5 : 1.5;
+        setStatus('Rwanda 3D terrain online · loading roads, buildings and water');
 
-        if (MAPS_KEY) {
-          try {
-            setStatus('Opening Google Photorealistic 3D Tiles...');
-            if (C.GoogleMaps) C.GoogleMaps.defaultApiKey = MAPS_KEY;
-            if (typeof C.createGooglePhotorealistic3DTileset !== 'function') {
-              throw new Error('Google 3D Tiles loader is not available in this CesiumJS version.');
-            }
-            const tileset = await Promise.race([
-              C.createGooglePhotorealistic3DTileset(),
-              new Promise((_, reject) => setTimeout(() => reject(new Error('3D Tiles timeout')), 6500)),
-            ]);
-            if (destroyed.current) { tileset.destroy?.(); return; }
-            tileset.showCreditsOnScreen = true;
-            tileset.maximumScreenSpaceError = window.innerWidth < 768 ? 22 : 12;
-            tileset.tileFailed?.addEventListener?.((ev: any) => {
-              if (ev?.error) reportIfQuotaError(ev.error);
-            });
-            v.scene.primitives.add(tileset);
-            // Keep the real terrain & OpenStreetMap globe visible underneath so areas without
-            // photogrammetry coverage or slow tiles never render as a black void.
-            v.scene.globe.show = true;
-            setStatus('Google Photorealistic 3D Tiles connected · terrain fallback active');
-          } catch (e) {
-            reportIfQuotaError(e);
-            console.warn('[Discover Rwanda] Google 3D tiles:', e);
-            v.scene.globe.show = true;
-            setStatus('Rwanda GIS online · terrain & map basemap active');
-          }
-
-          // Resolve starting point (initialTarget if provided, otherwise real Kigali City center via Places API New)
-          if (initialTarget) {
-            player.current.lat = initialTarget.lat;
-            player.current.lng = initialTarget.lng;
-            setCoordinates(initialTarget.label || `${initialTarget.lat.toFixed(4)}, ${initialTarget.lng.toFixed(4)}`);
-            lastTargetKey.current = `${initialTarget.lat.toFixed(5)},${initialTarget.lng.toFixed(5)}`;
+        if (initialTarget) {
+          player.current.lat = initialTarget.lat;
+          player.current.lng = initialTarget.lng;
+          setCoordinates(initialTarget.label || initialTarget.lat.toFixed(4) + ', ' + initialTarget.lng.toFixed(4));
+          lastTargetKey.current = initialTarget.lat.toFixed(5) + ',' + initialTarget.lng.toFixed(5);
+        } else {
+          const kigaliCacheKey = 'rwanda_kigali_center_v1';
+          const cachedKigali = readCachedJson<{ lat: number; lng: number; name: string; fetchedAt: number }>(kigaliCacheKey);
+          if (cachedKigali) {
+            player.current.lat = cachedKigali.lat;
+            player.current.lng = cachedKigali.lng;
+            setCoordinates(cachedKigali.name);
           } else {
-            const kigaliCacheKey = 'rwanda_kigali_center_v1';
-            const cachedKigali = readCachedJson<{ lat: number; lng: number; name: string; fetchedAt: number }>(kigaliCacheKey);
-            if (cachedKigali) {
-              player.current.lat = cachedKigali.lat;
-              player.current.lng = cachedKigali.lng;
-              setCoordinates(cachedKigali.name);
-            } else {
-              void findPlaceCoordinates('Kigali City, Rwanda', MAPS_KEY)
-                .then(({ point, name }) => {
-                  if (destroyed.current || lastTargetKey.current) return;
-                  player.current.lat = point.lat;
-                  player.current.lng = point.lng;
-                  setCoordinates(name);
-                  writeCachedJson(kigaliCacheKey, { lat: point.lat, lng: point.lng, name, fetchedAt: Date.now() });
-                  void fetchElevationPoint(point, MAPS_KEY).then((elev) => {
-                    if (elev !== null && !destroyed.current) {
-                      lastValidGround.current = elev;
-                      setLiveElevationM(elev);
-                    }
-                  });
-                })
-                .catch(() => {
-                  if (!destroyed.current) setCoordinates('Rwanda · Free Explore');
-                });
+            setCoordinates('Kigali City · Rwanda');
+            if (MAPS_KEY) {
+              void findPlaceCoordinates('Kigali City, Rwanda', MAPS_KEY).then(({ point, name }) => {
+                if (destroyed.current || lastTargetKey.current) return;
+                player.current.lat = point.lat;
+                player.current.lng = point.lng;
+                setCoordinates(name);
+                writeCachedJson(kigaliCacheKey, { lat: point.lat, lng: point.lng, name, fetchedAt: Date.now() });
+              }).catch(() => undefined);
             }
           }
-
-          // Seed real ground elevation so player never spawns underground before tiles stream in
+        }
+        if (MAPS_KEY) {
           void fetchElevationPoint({ lat: player.current.lat, lng: player.current.lng }, MAPS_KEY).then((elev) => {
             if (elev !== null && !destroyed.current) {
               lastValidGround.current = elev;
               setLiveElevationM(elev);
             }
           });
-        } else {
-          setCoordinates('Kigali · Rwanda');
-          setStatus('Rwanda GIS online · configure Google Maps key to enable photorealistic 3D tiles');
         }
         if (destroyed.current) return;
         setReady(true);
@@ -967,15 +935,18 @@ export function RwandaImmersiveWorld({
         frame.current = requestAnimationFrame(tick);
       } catch (e) {
         if (!destroyed.current) {
-          const msg = e instanceof Error ? e.message : 'The Rwanda world could not initialize.';
-          setStatus(msg);
-          setError(msg + ' — You can close this view and use the 2D Rwanda Map & Street View.');
+          const msg = e instanceof Error ? e.message : 'The hardware 3D renderer could not initialize.';
+          console.warn('[Discover Rwanda] Switching to CPU 3D terrain renderer:', e);
+          if (host.current) host.current.style.visibility = 'hidden';
+          setStatus('Switching to the CPU-rendered 3D Rwanda world…');
+          setError(null);
+          setSoftwareMode(true);
           setReady(true);
         }
       }
     };
     void initialize();
-  }, [open]);
+  }, [open, softwareMode]);
 
   useEffect(() => {
     const v = viewer.current, C = window.Cesium;
@@ -1243,15 +1214,16 @@ export function RwandaImmersiveWorld({
       const origin = { lat: player.current.lat, lng: player.current.lng };
       const result = await googleRoute(origin, target, player.current.mode, MAPS_KEY);
       const v = viewer.current, C = window.Cesium;
-      if (!v || !C) throw new Error('The 3D world is not ready.');
-      if (routeEntity.current) v.entities.remove(routeEntity.current);
-      routeEntity.current = v.entities.add({
-        polyline: {
-          positions: C.Cartesian3.fromDegreesArray(result.points.flatMap((p: GeoPoint) => [p.lng, p.lat])),
-          width: 8, clampToGround: true,
-          material: new C.PolylineGlowMaterialProperty({ glowPower: 0.18, color: C.Color.fromCssColorString('#37d8ff') }),
-        },
-      });
+      if (v && C) {
+        if (routeEntity.current) v.entities.remove(routeEntity.current);
+        routeEntity.current = v.entities.add({
+          polyline: {
+            positions: C.Cartesian3.fromDegreesArray(result.points.flatMap((p: GeoPoint) => [p.lng, p.lat])),
+            width: 8, clampToGround: true,
+            material: new C.PolylineGlowMaterialProperty({ glowPower: 0.18, color: C.Color.fromCssColorString('#37d8ff') }),
+          },
+        });
+      }
       route.current = result.points;
       routeIndex.current = 0;
       following.current = true;
@@ -1361,6 +1333,23 @@ export function RwandaImmersiveWorld({
   return (
     <div className={'fixed inset-0 z-[80] bg-[#071019] text-white ' + (open ? '' : 'hidden')}>
       <div ref={host} className="absolute inset-0 touch-none" />
+      {softwareMode && open && (
+        <RwandaSoftwareWorld
+          playerRef={player}
+          keysRef={keys}
+          routeRef={route}
+          routeIndexRef={routeIndex}
+          followingRef={following}
+          cameraView={cameraView}
+          weather={weatherReport ? { rain: weatherReport.rain, code: weatherReport.code, cloud: weatherReport.cloud } : null}
+          onTelemetry={(speed, heading, elevation) => {
+            setLiveSpeedKmh(speed);
+            setLiveHeadingDeg(heading);
+            setLiveElevationM(elevation);
+          }}
+          onStatus={setStatus}
+        />
+      )}
       {weatherReport && (weatherReport.rain > 0.15 || weatherReport.code >= 51 && weatherReport.code <= 82 || weatherReport.code >= 95) && <div aria-hidden="true" className="absolute inset-0 z-[2] pointer-events-none" style={{ backgroundImage: 'repeating-linear-gradient(105deg, transparent 0px, transparent 11px, rgba(190,220,255,.36) 12px, transparent 13px)', backgroundSize: '38px 52px', animation: 'rwanda-rain-fall 420ms linear infinite', opacity: Math.min(0.72, 0.18 + weatherReport.rain * 0.22) }} />}
       {weatherReport && weatherReport.humidity > 82 && <div aria-hidden="true" className="absolute inset-0 z-[1] pointer-events-none" style={{ background: 'linear-gradient(180deg, rgba(205,220,230,.08), rgba(205,220,230,.02) 55%, rgba(205,220,230,.1))', opacity: Math.min(0.42, (weatherReport.humidity - 82) * 0.018) }} />}
       <style>{'@keyframes rwanda-rain-fall { from { background-position: 0 0; } to { background-position: -12px 52px; } }'}</style>
@@ -1515,7 +1504,7 @@ export function RwandaImmersiveWorld({
       )}
 
       {!ready && <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#071019]/65 pointer-events-none"><div className="rounded-2xl border border-white/15 bg-[#071019]/90 px-5 py-4 text-center shadow-2xl"><div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-2 border-white/20 border-t-emerald-300" /><div className="text-sm font-semibold">Building the real Rwanda world</div><div className="mt-1 text-[11px] text-slate-400">{status}</div></div></div>}
-      <div className="absolute bottom-1 right-2 z-10 hidden sm:block text-[9px] text-white/55 pointer-events-none">Google Maps Platform · Rwanda GIS · © OpenStreetMap where shown</div>
+      <div className="absolute bottom-1 right-2 z-10 hidden sm:block text-[9px] text-white/55 pointer-events-none">Rwanda elevation terrain · Rwanda GIS · © OpenStreetMap contributors</div>
     </div>
   );
 }
