@@ -192,6 +192,7 @@ function distanceLabel(meters: number) {
 export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose: () => void }) {
   const host = useRef<HTMLDivElement | null>(null);
   const viewer = useRef<any>(null);
+  const resizeObserver = useRef<ResizeObserver | null>(null);
   const player = useRef<PlayerState>({ lat: -1.9441, lng: 29.8739, heading: 0, mode: 'walk' });
   const keys = useRef(new Set<string>());
   const route = useRef<GeoPoint[]>([]);
@@ -562,7 +563,24 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
           contextOptions: { webgl: { alpha: false, antialias: true, powerPreference: 'high-performance' } },
         });
         viewer.current = v;
-        v.resolutionScale = window.innerWidth < 768 ? 0.82 : Math.min(1.15, window.devicePixelRatio || 1);
+        v.resolutionScale = window.innerWidth < 768 ? 0.72 : Math.min(1.15, window.devicePixelRatio || 1);
+        if (typeof ResizeObserver !== 'undefined') {
+          resizeObserver.current?.disconnect();
+          resizeObserver.current = new ResizeObserver(() => {
+            if (!destroyed.current && viewer.current && !viewer.current.isDestroyed?.()) {
+              viewer.current.resize?.();
+              viewer.current.scene.requestRender?.();
+            }
+          });
+          resizeObserver.current.observe(host.current);
+        }
+        window.addEventListener('resize', () => {
+          if (!destroyed.current && viewer.current && !viewer.current.isDestroyed?.()) {
+            viewer.current.resize?.();
+            viewer.current.scene.requestRender?.();
+            viewer.current.resolutionScale = window.innerWidth < 768 ? 0.72 : Math.min(1.15, window.devicePixelRatio || 1);
+          }
+        }, { passive: true });
         v.scene.globe.depthTestAgainstTerrain = true;
         v.scene.globe.enableLighting = true;
         v.scene.globe.showGroundAtmosphere = true;
@@ -769,6 +787,8 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
     destroyed.current = false;
     return () => {
       destroyed.current = true;
+      resizeObserver.current?.disconnect();
+      resizeObserver.current = null;
       initAbort.current?.abort();
       cancelAnimationFrame(frame.current);
       roadAbort.current?.abort();
