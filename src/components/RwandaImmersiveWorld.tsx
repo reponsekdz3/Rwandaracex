@@ -448,9 +448,8 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
     const west = C.Math.toDegrees(rect.west), south = C.Math.toDegrees(rect.south);
     const east = C.Math.toDegrees(rect.east), north = C.Math.toDegrees(rect.north);
     if (east - west > 0.18 || north - south > 0.18) return;
-    const extent = [west, south, east, north].map((n) => n.toFixed(4)).join(',');
+    const extent = [west, south, east, north].map((n) => n.toFixed(3)).join(',');
     if (osmExtent.current === extent) return;
-    osmExtent.current = extent;
     const bbox = [south, west, north, east].join(',');
     const query = '[out:json][timeout:18];(way["highway"](' + bbox + ');way["natural"="water"](' + bbox + ');way["waterway"~"river|stream|canal"](' + bbox + '););out tags geom 650;';
     const response = await fetch(OSM_OVERPASS, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' }, body: 'data=' + encodeURIComponent(query), signal });
@@ -523,6 +522,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
     };
     footPaths.slice(0, 4).forEach((path, index) => addMovingActor(path, 'person', index));
     vehiclePaths.filter((path) => path.length > 5).slice(0, 5).forEach((path, index) => addMovingActor(path, 'vehicle', index));
+    osmExtent.current = extent;
     v.scene.requestRender();
   };
 
@@ -740,6 +740,9 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
               });
               void loadNationalBuildings(v, C, roadAbort.current?.signal || new AbortController().signal).catch((e) => {
                 if (e.name !== 'AbortError') console.warn('[Discover Rwanda] national buildings viewport:', e);
+              });
+              void loadOsmStreetsWaterAndLife(v, C, roadAbort.current?.signal || new AbortController().signal).catch((e) => {
+                if (e.name !== 'AbortError') console.warn('[Discover Rwanda] detailed OSM viewport:', e);
               });
               (Object.keys(ADMIN_LAYERS) as AdminLayerKey[]).filter((key) => adminVisible[key]).forEach((key) => {
                 void loadAdminLayer(v, C, key, roadAbort.current?.signal || new AbortController().signal).catch((e) => {
