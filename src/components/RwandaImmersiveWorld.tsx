@@ -1348,6 +1348,8 @@ export function RwandaImmersiveWorld({
             setLiveElevationM(elevation);
           }}
           onStatus={setStatus}
+          onFollowingChange={setIsFollowing}
+          onRouteRemaining={setRouteRemaining}
         />
       )}
       {weatherReport && (weatherReport.rain > 0.15 || weatherReport.code >= 51 && weatherReport.code <= 82 || weatherReport.code >= 95) && <div aria-hidden="true" className="absolute inset-0 z-[2] pointer-events-none" style={{ backgroundImage: 'repeating-linear-gradient(105deg, transparent 0px, transparent 11px, rgba(190,220,255,.36) 12px, transparent 13px)', backgroundSize: '38px 52px', animation: 'rwanda-rain-fall 420ms linear infinite', opacity: Math.min(0.72, 0.18 + weatherReport.rain * 0.22) }} />}
