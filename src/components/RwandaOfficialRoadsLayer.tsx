@@ -12,6 +12,16 @@ type GeoJsonFeature = {
 };
 
 type GeoJsonCollection = { features?: GeoJsonFeature[] };
+type LatLngLiteral = { lat: number; lng: number };
+type OverlayHandle = { setMap(map: unknown): void };
+type MapsRuntime = {
+  Polyline: new (options: Record<string, unknown>) => OverlayHandle;
+  Polygon: new (options: Record<string, unknown>) => OverlayHandle;
+};
+
+function getMapsRuntime(): MapsRuntime | null {
+  return (window as Window & { google?: { maps?: MapsRuntime } }).google?.maps ?? null;
+}
 
 const ROADS_QUERY_URL =
   'https://geodata.rw/server/rest/services/basemap/Road_network/MapServer/0/query';
@@ -21,7 +31,7 @@ const DISTRICTS_QUERY_URL =
 const roadCache = new Map<string, GeoJsonCollection>();
 let districtRequest: Promise<GeoJsonCollection> | null = null;
 
-function asLatLngPath(coordinates: unknown[]): google.maps.LatLngLiteral[] {
+function asLatLngPath(coordinates: unknown[]): LatLngLiteral[] {
   return coordinates
     .filter((point): point is number[] => Array.isArray(point) && point.length >= 2)
     .map(([lng, lat]) => ({ lat, lng }));
@@ -72,11 +82,12 @@ function roadStyle(type: unknown, zoom: number): { color: string; weight: number
  */
 export function RwandaOfficialRoadsLayer() {
   const map = useMap();
-  const roadOverlaysRef = useRef<google.maps.Polyline[]>([]);
-  const districtOverlaysRef = useRef<google.maps.Polygon[]>([]);
+  const roadOverlaysRef = useRef<OverlayHandle[]>([]);
+  const districtOverlaysRef = useRef<OverlayHandle[]>([]);
 
   useEffect(() => {
-    if (!map) return;
+    const maps = getMapsRuntime();
+    if (!map || !maps) return;
     let disposed = false;
     let activeController: AbortController | null = null;
 
@@ -107,7 +118,7 @@ export function RwandaOfficialRoadsLayer() {
             .map((ring) => asLatLngPath(ring))
             .filter((ring) => ring.length >= 4);
           if (paths.length === 0) continue;
-          const outline = new google.maps.Polygon({
+          const outline = new maps.Polygon({
             map,
             paths,
             strokeColor: '#38bdf8',
@@ -188,7 +199,7 @@ export function RwandaOfficialRoadsLayer() {
           for (const line of lines) {
             const path = asLatLngPath(line as unknown[]);
             if (path.length < 2) continue;
-            const road = new google.maps.Polyline({
+            const road = new maps.Polyline({
               map,
               path,
               strokeColor: style.color,
