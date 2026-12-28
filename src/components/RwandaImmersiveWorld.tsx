@@ -332,6 +332,16 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
       wind: Number(c.wind_speed_10m), code: Number(c.weather_code), time: String(c.time || ''),
     };
     weatherRef.current = next;
+    const wet = next.rain > 0.1 || next.precipitation > 0.1 || next.code >= 51 && next.code <= 82;
+    const Cx = window.Cesium;
+    osmRoadEntities.current.forEach((entity) => {
+      if (!entity.polyline || !Cx) return;
+      entity.polyline.material = new Cx.PolylineGlowMaterialProperty({
+        color: wet ? Cx.Color.fromCssColorString('#d8e9f5').withAlpha(0.92) : Cx.Color.fromCssColorString('#aeb9c5').withAlpha(0.78),
+        glowPower: wet ? 0.24 : 0.055,
+      });
+      entity.polyline.width = wet ? 4.2 : 2.8;
+    });
     setWeatherReport(next);
     setWeatherError(null);
     const C = window.Cesium, v = viewer.current;
