@@ -193,6 +193,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
   const host = useRef<HTMLDivElement | null>(null);
   const viewer = useRef<any>(null);
   const resizeObserver = useRef<ResizeObserver | null>(null);
+  const resizeHandler = useRef<(() => void) | null>(null);
   const player = useRef<PlayerState>({ lat: -1.9441, lng: 29.8739, heading: 0, mode: 'walk' });
   const keys = useRef(new Set<string>());
   const route = useRef<GeoPoint[]>([]);
@@ -574,13 +575,14 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
           });
           resizeObserver.current.observe(host.current);
         }
-        window.addEventListener('resize', () => {
+        resizeHandler.current = () => {
           if (!destroyed.current && viewer.current && !viewer.current.isDestroyed?.()) {
             viewer.current.resize?.();
             viewer.current.scene.requestRender?.();
             viewer.current.resolutionScale = window.innerWidth < 768 ? 0.72 : Math.min(1.15, window.devicePixelRatio || 1);
           }
-        }, { passive: true });
+        };
+        window.addEventListener('resize', resizeHandler.current, { passive: true });
         v.scene.globe.depthTestAgainstTerrain = true;
         v.scene.globe.enableLighting = true;
         v.scene.globe.showGroundAtmosphere = true;
@@ -789,6 +791,8 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
       destroyed.current = true;
       resizeObserver.current?.disconnect();
       resizeObserver.current = null;
+      if (resizeHandler.current) window.removeEventListener('resize', resizeHandler.current);
+      resizeHandler.current = null;
       initAbort.current?.abort();
       cancelAnimationFrame(frame.current);
       roadAbort.current?.abort();
