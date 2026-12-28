@@ -1,0 +1,541 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bike, CarFront, Compass, Footprints, LocateFixed, MapPin, Pause, Play, RotateCcw, Search, X } from 'lucide-react';
+
+declare global {
+  interface Window { Cesium?: any; CESIUM_BASE_URL?: string; }
+}
+
+type TravelMode = 'walk' | 'run' | 'moto' | 'car' | 'minibus';
+type GeoPoint = { lat: number; lng: number };
+type PlayerState = { lat: number; lng: number; heading: number; mode: TravelMode };
+
+const MAPS_KEY = (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
+const CESIUM_VERSION = '1.144';
+const ROAD_SERVICE = 'https://geodata.rw/server/rest/services/basemap/Road_network/MapServer/0/query';
+const DISTRICT_SERVICE = 'https://gis-server.statistics.gov.rw/server/rest/services/Hosted/District_Boundary_2022/FeatureServer/0/query';
+const VEHICLES: Partial<Record<TravelMode, { uri: string; scale: number }>> = {
+  moto: { uri: 'https://cdn.3dassets.dev/assets/18683/v1/model.glb', scale: 0.95 },
+  car: { uri: 'https://cdn.3dassets.dev/assets/32518/v1/model.glb', scale: 1 },
+  minibus: { uri: 'https://cdn.3dassets.dev/assets/32521/v1/model.glb', scale: 1 },
+};
+const MODES: Record<TravelMode, { label: string; speed: number; height: number; behind: number; route: string }> = {
+  walk: { label: 'Walk', speed: 1.55, height: 1.72, behind: 0, route: 'WALK' },
+  run: { label: 'Run', speed: 4.4, height: 1.72, behind: 0, route: 'WALK' },
+  moto: { label: 'Moto taxi', speed: 12.5, height: 5.4, behind: 8, route: 'TWO_WHEELER' },
+  car: { label: 'Car', speed: 18, height: 6.5, behind: 10, route: 'DRIVE' },
+  minibus: { label: 'Minibus', speed: 13, height: 7.4, behind: 12, route: 'DRIVE' },
+};
+const DESTINATIONS = [
+  'Kigali City, Rwanda', 'Musanze, Northern Province, Rwanda', 'Huye, Southern Province, Rwanda',
+  'Nyagatare, Eastern Province, Rwanda', 'Rubavu, Western Province, Rwanda', 'Karongi, Western Province, Rwanda',
+  'Rusizi, Western Province, Rwanda', 'Akagera National Park, Rwanda', 'Nyungwe National Park, Rwanda',
+  'Lake Kivu, Rwanda',
+];
+
+let cesiumLoad: Promise<any> | null = null;
+function loadCesium(): Promise<any> {
+  if (window.Cesium) return Promise.resolve(window.Cesium);
+  if (cesiumLoad) return cesiumLoad;
+  cesiumLoad = new Promise((resolve, reject) => {
+    window.CESIUM_BASE_URL = 'https://cesium.com/downloads/cesiumjs/releases/' + CESIUM_VERSION + '/Build/Cesium/';
+    const css = document.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = window.CESIUM_BASE_URL + 'Widgets/widgets.css';
+    if (!document.querySelector('link[data-rwanda-cesium-css]')) {
+      css.dataset.rwandaCesiumCss = 'true';
+      document.head.appendChild(css);
+    }
+    const script = document.createElement('script');
+    script.src = window.CESIUM_BASE_URL + 'Cesium.js';
+    script.async = true;
+    script.onload = () => window.Cesium ? resolve(window.Cesium) : reject(new Error('CesiumJS did not initialize.'));
+    script.onerror = () => reject(new Error('CesiumJS could not be downloaded.'));
+    document.head.appendChild(script);
+  }).catch((error) => { cesiumLoad = null; throw error; });
+  return cesiumLoad;
+}
+function decodePolyline(encoded: string): GeoPoint[] {
+  const points: GeoPoint[] = [];
+  let i = 0, lat = 0, lng = 0;
+  while (i < encoded.length) {
+    let result = 0, shift = 0, byte = 0;
+    do { byte = encoded.charCodeAt(i++) - 63; result |= (byte & 31) << shift; shift += 5; } while (byte >= 32 && i < encoded.length);
+    lat += result & 1 ? ~(result >> 1) : result >> 1;
+    result = 0; shift = 0;
+    do { byte = encoded.charCodeAt(i++) - 63; result |= (byte & 31) << shift; shift += 5; } while (byte >= 32 && i < encoded.length);
+    lng += result & 1 ? ~(result >> 1) : result >> 1;
+    points.push({ lat: lat / 1e5, lng: lng / 1e5 });
+  }
+  return points;
+}
+function distance(a: GeoPoint, b: GeoPoint): number {
+  const rad = Math.PI / 180, dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+  const x = dLng * Math.cos(((a.lat + b.lat) / 2) * rad);
+  return 6371000 * Math.sqrt(dLat * dLat + x * x);
+}
+function movePoint(point: GeoPoint, heading: number, meters: number): GeoPoint {
+  const earth = 6378137, rad = Math.PI / 180, lat = point.lat * rad;
+  return {
+    lat: (lat + Math.cos(heading) * meters / earth) / rad,
+    lng: (point.lng * rad + Math.sin(heading) * meters / (earth * Math.max(0.08, Math.cos(lat)))) / rad,
+  };
+}
+function loadGoogleMaps(key: string): Promise<any> {
+  const maps = (window as any).google?.maps;
+  if (maps?.Geocoder) return Promise.resolve(maps);
+  return new Promise((resolve, reject) => {
+    const callback = '__discoverRwandaMapsReady';
+    (window as any)[callback] = () => {
+      const loaded = (window as any).google?.maps;
+      if (loaded) resolve(loaded); else reject(new Error('Google Maps did not initialize.'));
+      delete (window as any)[callback];
+    };
+    const script = document.createElement('script');
+    script.async = true;
+    script.defer = true;
+    script.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(key) + '&libraries=places&v=weekly&callback=' + callback;
+    script.onerror = () => reject(new Error('Google Maps could not load. Check the existing key and enabled APIs.'));
+    document.head.appendChild(script);
+  });
+}
+async function geocode(query: string, key: string): Promise<GeoPoint> {
+  const maps = await loadGoogleMaps(key);
+  const response = await new maps.Geocoder().geocode({
+    address: query.includes('Rwanda') ? query : query + ', Rwanda',
+    componentRestrictions: { country: 'RW' },
+  });
+  const result = response.results?.[0];
+  if (!result) throw new Error('Google could not find that destination in Rwanda.');
+  return { lat: result.geometry.location.lat(), lng: result.geometry.location.lng() };
+}
+async function googleRoute(origin: GeoPoint, target: GeoPoint, mode: TravelMode, key: string) {
+  const response = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Goog-Api-Key': key,
+      'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline',
+    },
+    body: JSON.stringify({
+      origin: { location: { latLng: { latitude: origin.lat, longitude: origin.lng } } },
+      destination: { location: { latLng: { latitude: target.lat, longitude: target.lng } } },
+      travelMode: MODES[mode].route,
+      languageCode: 'en',
+      units: 'METRIC',
+    }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error?.message || 'Google Routes returned HTTP ' + response.status);
+  const route = data.routes?.[0];
+  if (!route?.polyline?.encodedPolyline) throw new Error('Google did not return a route.');
+  return { points: decodePolyline(route.polyline.encodedPolyline), distance: Number(route.distanceMeters || 0), duration: String(route.duration || '') };
+}
+function distanceLabel(meters: number) {
+  return meters >= 1000 ? (meters / 1000).toFixed(1) + ' km' : Math.round(meters) + ' m';
+}
+
+export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const host = useRef<HTMLDivElement | null>(null);
+  const viewer = useRef<any>(null);
+  const player = useRef<PlayerState>({ lat: -1.9441, lng: 29.8739, heading: 0, mode: 'walk' });
+  const keys = useRef(new Set<string>());
+  const route = useRef<GeoPoint[]>([]);
+  const routeIndex = useRef(0);
+  const following = useRef(false);
+  const playerModel = useRef<any>(null);
+  const routeEntity = useRef<any>(null);
+  const roadSource = useRef<any>(null);
+  const districtSource = useRef<any>(null);
+  const frame = useRef(0);
+  const previousFrame = useRef(0);
+  const lastRoadSync = useRef(0);
+  const roadExtent = useRef('');
+  const roadAbort = useRef<AbortController | null>(null);
+  const initAbort = useRef<AbortController | null>(null);
+  const destroyed = useRef(false);
+  const [ready, setReady] = useState(false);
+  const [status, setStatus] = useState('Preparing the Rwanda world...');
+  const [error, setError] = useState<string | null>(null);
+  const [mode, setMode] = useState<TravelMode>('walk');
+  const [destination, setDestination] = useState('Musanze, Northern Province');
+  const [routeInfo, setRouteInfo] = useState<string | null>(null);
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [isFollowing, setIsFollowing] = useState(false);
+  const [showDestinations, setShowDestinations] = useState(false);
+  const [coordinates, setCoordinates] = useState('Kigali · Rwanda');
+
+  const setControl = (key: string, active: boolean) => {
+    if (active) keys.current.add(key); else keys.current.delete(key);
+  };
+
+  const changeMode = (next: TravelMode) => {
+    player.current.mode = next;
+    setMode(next);
+    following.current = false;
+    setIsFollowing(false);
+    const v = viewer.current;
+    const C = window.Cesium;
+    const asset = VEHICLES[next];
+    if (v && C) {
+      if (playerModel.current) v.entities.remove(playerModel.current);
+      playerModel.current = asset ? v.entities.add({
+        position: C.Cartesian3.fromDegrees(player.current.lng, player.current.lat, 0),
+        model: { uri: asset.uri, scale: asset.scale, minimumPixelSize: 52, maximumScale: 80, runAnimations: true },
+      }) : null;
+    }
+  };
+
+  const loadDistricts = async (v: any, C: any, signal: AbortSignal) => {
+    const params = new URLSearchParams({ where: '1=1', outFields: '*', returnGeometry: 'true', outSR: '4326', resultRecordCount: '100', f: 'geojson' });
+    const response = await fetch(DISTRICT_SERVICE + '?' + params.toString(), { signal });
+    if (!response.ok) throw new Error('NISR boundary service returned ' + response.status);
+    const data = await response.json();
+    if (data.error || !Array.isArray(data.features)) throw new Error(data.error?.message || 'NISR GeoJSON is unavailable.');
+    const source = await C.GeoJsonDataSource.load(data, {
+      clampToGround: true, stroke: C.Color.fromCssColorString('#38bdf8'), strokeWidth: 1.2, fill: C.Color.TRANSPARENT,
+    });
+    if (signal.aborted) return;
+    source.entities.values.forEach((entity: any) => {
+      if (entity.polygon) {
+        entity.polygon.material = C.Color.TRANSPARENT;
+        entity.polygon.outline = true;
+        entity.polygon.outlineColor = C.Color.fromCssColorString('#38bdf8').withAlpha(0.5);
+      }
+    });
+    districtSource.current = source;
+    await v.dataSources.add(source);
+  };
+
+  const loadRoads = async (v: any, C: any, signal: AbortSignal) => {
+    const rect = v.camera.computeViewRectangle(C.Ellipsoid.WGS84);
+    if (!rect) return;
+    const west = C.Math.toDegrees(rect.west), south = C.Math.toDegrees(rect.south);
+    const east = C.Math.toDegrees(rect.east), north = C.Math.toDegrees(rect.north);
+    if (east - west > 2.5 || north - south > 2.5) return;
+    const extent = [west, south, east, north].map((n) => n.toFixed(2)).join(',');
+    if (extent === roadExtent.current) return;
+    roadExtent.current = extent;
+    const params = new URLSearchParams({
+      where: '1=1', outFields: 'type,road_no,district,class,status', returnGeometry: 'true',
+      outSR: '4326', inSR: '4326', geometry: extent, geometryType: 'esriGeometryEnvelope',
+      spatialRel: 'esriSpatialRelIntersects', resultRecordCount: '1200', f: 'geojson',
+    });
+    const response = await fetch(ROAD_SERVICE + '?' + params.toString(), { signal });
+    if (!response.ok) throw new Error('Rwanda road service returned ' + response.status);
+    const data = await response.json();
+    if (data.error || !Array.isArray(data.features)) throw new Error(data.error?.message || 'Rwanda road GeoJSON is unavailable.');
+    const source = await C.GeoJsonDataSource.load(data, {
+      clampToGround: true, stroke: C.Color.fromCssColorString('#e2e8f0'), strokeWidth: 2,
+    });
+    if (signal.aborted) return;
+    source.entities.values.forEach((entity: any) => {
+      if (!entity.polyline) return;
+      const type = String(entity.properties?.type?.getValue?.() || '').toLowerCase();
+      entity.polyline.material = type.includes('national') ? C.Color.fromCssColorString('#fbbf24') :
+        type.includes('class1') ? C.Color.WHITE :
+        type.includes('class2') ? C.Color.fromCssColorString('#93c5fd') : C.Color.fromCssColorString('#64748b');
+      entity.polyline.width = type.includes('national') ? 4 : 2;
+    });
+    if (roadSource.current) v.dataSources.remove(roadSource.current, true);
+    roadSource.current = source;
+    await v.dataSources.add(source);
+  };
+
+  useEffect(() => {
+    if (!open) {
+      if (host.current) host.current.style.visibility = 'hidden';
+      return;
+    }
+    if (host.current) host.current.style.visibility = 'visible';
+    if (viewer.current || !host.current) return;
+    if (viewer.current) { viewer.current.resize?.(); viewer.current.scene.requestRender?.(); return; }
+    const controller = new AbortController();
+    initAbort.current = controller;
+
+    const initialize = async () => {
+      try {
+        setStatus('Loading the geospatial renderer...');
+        const C = await loadCesium();
+        if (destroyed.current || !host.current) return;
+        const v = new C.Viewer(host.current, {
+          animation: false, timeline: false, baseLayerPicker: false, geocoder: false,
+          homeButton: false, sceneModePicker: false, navigationHelpButton: false,
+          fullscreenButton: false, infoBox: false, selectionIndicator: false,
+          scene3DOnly: true, requestRenderMode: false,
+          terrainProvider: new C.EllipsoidTerrainProvider(),
+          contextOptions: { webgl: { alpha: false, antialias: true, powerPreference: 'high-performance' } },
+        });
+        viewer.current = v;
+        v.resolutionScale = window.innerWidth < 768 ? 0.82 : Math.min(1.15, window.devicePixelRatio || 1);
+        v.scene.globe.depthTestAgainstTerrain = true;
+        v.scene.screenSpaceCameraController.minimumZoomDistance = 2;
+        v.scene.screenSpaceCameraController.maximumZoomDistance = 25000000;
+        const osm = v.imageryLayers.addImageryProvider(new C.UrlTemplateImageryProvider({
+          url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+          credit: '© OpenStreetMap contributors', maximumLevel: 19,
+        }));
+        v.camera.setView({
+          destination: C.Cartesian3.fromDegrees(29.8739, -1.9441, 1750),
+          orientation: { heading: 0, pitch: -0.42, roll: 0 },
+        });
+        playerModel.current = v.entities.add({
+          position: C.Cartesian3.fromDegrees(29.8739, -1.9441, 1500),
+          show: false,
+          model: { uri: VEHICLES.car?.uri, scale: 1, minimumPixelSize: 52, maximumScale: 80, runAnimations: true },
+        });
+
+        setStatus('Streaming official Rwanda administrative boundaries and roads...');
+        void loadDistricts(v, C, controller.signal).catch((e) => console.warn('[Discover Rwanda] NISR boundaries:', e));
+        void loadRoads(v, C, controller.signal).catch((e) => console.warn('[Discover Rwanda] Rwanda road network:', e));
+
+        if (MAPS_KEY) {
+          try {
+            setStatus('Opening Google Photorealistic 3D Tiles...');
+            if (C.GoogleMaps) C.GoogleMaps.defaultApiKey = MAPS_KEY;
+            if (typeof C.createGooglePhotorealistic3DTileset !== 'function') {
+              throw new Error('Google 3D Tiles loader is not available in this CesiumJS version.');
+            }
+            const tileset = await C.createGooglePhotorealistic3DTileset();
+            if (destroyed.current) { tileset.destroy?.(); return; }
+            tileset.showCreditsOnScreen = true;
+            tileset.maximumScreenSpaceError = window.innerWidth < 768 ? 24 : 14;
+            v.scene.primitives.add(tileset);
+            v.imageryLayers.remove(osm, true);
+            v.scene.globe.show = false;
+            setStatus('Google 3D Tiles connected · real Rwanda terrain and covered 3D surfaces');
+          } catch (e) {
+            console.warn('[Discover Rwanda] Google 3D tiles:', e);
+            setStatus('Rwanda GIS online · Google 3D Tiles unavailable; public basemap fallback active');
+          }
+        } else {
+          setStatus('Rwanda GIS online · add the existing Google Maps key to enable photorealistic 3D tiles');
+        }
+        if (destroyed.current) return;
+        setReady(true);
+        previousFrame.current = performance.now();
+
+        const tick = (now: number) => {
+          if (destroyed.current || !viewer.current) return;
+          const dt = Math.min(0.05, Math.max(0, (now - previousFrame.current) / 1000));
+          previousFrame.current = now;
+          const p = player.current;
+          const pressed = keys.current;
+          const turn = (pressed.has('ArrowLeft') || pressed.has('a') ? 1 : 0) - (pressed.has('ArrowRight') || pressed.has('d') ? 1 : 0);
+          const forward = (pressed.has('ArrowUp') || pressed.has('w') ? 1 : 0) - (pressed.has('ArrowDown') || pressed.has('s') ? 1 : 0);
+          const speed = MODES[p.mode].speed * (p.mode === 'walk' && pressed.has('Shift') ? 2.4 : 1);
+          if (turn && !following.current) p.heading += turn * dt * (p.mode === 'walk' || p.mode === 'run' ? 1.8 : 1.05);
+
+          if (following.current && route.current.length > 1) {
+            let target = route.current[routeIndex.current];
+            let remaining = speed * dt;
+            while (target && remaining > 0) {
+              const d = distance({ lat: p.lat, lng: p.lng }, target);
+              if (d < 2.5) { routeIndex.current += 1; target = route.current[routeIndex.current]; continue; }
+              const step = Math.min(d, remaining);
+              p.heading = Math.atan2(
+                (target.lng - p.lng) * Math.cos(p.lat * Math.PI / 180),
+                target.lat - p.lat
+              );
+              const next = movePoint({ lat: p.lat, lng: p.lng }, p.heading, step);
+              p.lat = next.lat; p.lng = next.lng; remaining -= step;
+              if (step < d) break;
+              routeIndex.current += 1; target = route.current[routeIndex.current];
+            }
+            if (routeIndex.current >= route.current.length) {
+              following.current = false; setIsFollowing(false); setStatus('Arrived at your destination.');
+            }
+          } else if (forward) {
+            const next = movePoint({ lat: p.lat, lng: p.lng }, p.heading, forward * speed * dt);
+            p.lat = next.lat; p.lng = next.lng;
+          }
+
+          const ground = (() => {
+            try {
+              const sampled = v.scene.sampleHeight(C.Cartographic.fromDegrees(p.lng, p.lat));
+              return typeof sampled === 'number' && Number.isFinite(sampled) ? sampled : 0;
+            } catch { return 0; }
+          })();
+          const asset = VEHICLES[p.mode];
+          if (playerModel.current && asset) {
+            const position = C.Cartesian3.fromDegrees(p.lng, p.lat, ground + 0.15);
+            playerModel.current.position = position;
+            playerModel.current.orientation = C.Transforms.headingPitchRollQuaternion(
+              position, new C.HeadingPitchRoll(p.heading, 0, 0)
+            );
+          }
+          const back = MODES[p.mode].behind;
+          const camLng = p.lng - Math.sin(p.heading) * back / (111320 * Math.max(0.08, Math.cos(p.lat * Math.PI / 180)));
+          const camLat = p.lat - Math.cos(p.heading) * back / 111320;
+          v.camera.setView({
+            destination: C.Cartesian3.fromDegrees(camLng, camLat, ground + MODES[p.mode].height),
+            orientation: { heading: p.heading, pitch: p.mode === 'walk' || p.mode === 'run' ? -0.025 : -0.16, roll: 0 },
+          });
+          if (now - lastRoadSync.current > 7000) {
+            lastRoadSync.current = now;
+            const rect = v.camera.computeViewRectangle(C.Ellipsoid.WGS84);
+            if (rect) {
+              const extent = [rect.west, rect.south, rect.east, rect.north].map((n: number) => (n * 180 / Math.PI).toFixed(2)).join(',');
+              if (extent !== roadExtent.current) {
+                roadAbort.current?.abort();
+                roadAbort.current = new AbortController();
+                void loadRoads(v, C, roadAbort.current.signal).catch((e) => {
+                  if (e.name !== 'AbortError') console.warn('[Discover Rwanda] road viewport:', e);
+                });
+              }
+            }
+          }
+          frame.current = requestAnimationFrame(tick);
+        };
+        frame.current = requestAnimationFrame(tick);
+      } catch (e) {
+        if (!destroyed.current) setStatus(e instanceof Error ? e.message : 'The Rwanda world could not initialize.');
+      }
+    };
+    void initialize();
+  }, [open]);
+
+  useEffect(() => {
+    const down = (event: KeyboardEvent) => {
+      if (!open || ['INPUT', 'TEXTAREA'].includes((event.target as HTMLElement)?.tagName || '')) return;
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd', 'Shift'].includes(key)) {
+        event.preventDefault(); keys.current.add(key);
+      }
+    };
+    const up = (event: KeyboardEvent) => {
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      keys.current.delete(key);
+    };
+    window.addEventListener('keydown', down, { passive: false });
+    window.addEventListener('keyup', up);
+    return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); };
+  }, [open]);
+
+  useEffect(() => () => {
+    destroyed.current = true;
+    initAbort.current?.abort();
+    cancelAnimationFrame(frame.current);
+    roadAbort.current?.abort();
+    if (viewer.current && !viewer.current.isDestroyed?.()) viewer.current.destroy();
+    viewer.current = null;
+  }, []);
+
+  const findRoute = async () => {
+    if (!MAPS_KEY) { setError('The existing VITE_GOOGLE_MAPS_API_KEY is not configured.'); return; }
+    if (!destination.trim()) return;
+    setError(null); setRouteLoading(true); setStatus('Calculating a real Google Maps route...');
+    try {
+      const origin = { lat: player.current.lat, lng: player.current.lng };
+      const target = await geocode(destination.trim(), MAPS_KEY);
+      const result = await googleRoute(origin, target, player.current.mode, MAPS_KEY);
+      const v = viewer.current, C = window.Cesium;
+      if (!v || !C) throw new Error('The 3D world is not ready.');
+      if (routeEntity.current) v.entities.remove(routeEntity.current);
+      routeEntity.current = v.entities.add({
+        polyline: {
+          positions: C.Cartesian3.fromDegreesArray(result.points.flatMap((p) => [p.lng, p.lat])),
+          width: 8, clampToGround: true,
+          material: new C.PolylineGlowMaterialProperty({ glowPower: 0.18, color: C.Color.fromCssColorString('#37d8ff') }),
+        },
+      });
+      route.current = result.points; routeIndex.current = 0; following.current = true; setIsFollowing(true);
+      setRouteInfo(distanceLabel(result.distance) + ' · ' + result.duration + ' · ' + result.points.length + ' route points');
+      setStatus('Following a real Google route · ' + MODES[player.current.mode].label);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not calculate this route.');
+      setStatus('Route unavailable');
+    } finally { setRouteLoading(false); }
+  };
+
+  const locateMe = () => {
+    if (!navigator.geolocation) { setError('Location services are unavailable in this browser.'); return; }
+    setError(null); setStatus('Waiting for location permission...');
+    navigator.geolocation.getCurrentPosition((position) => {
+      player.current.lat = position.coords.latitude;
+      player.current.lng = position.coords.longitude;
+      setCoordinates(position.coords.latitude.toFixed(5) + ', ' + position.coords.longitude.toFixed(5));
+      const C = window.Cesium, v = viewer.current;
+      if (C && v) v.camera.flyTo({
+        destination: C.Cartesian3.fromDegrees(position.coords.longitude, position.coords.latitude, 190),
+        orientation: { heading: player.current.heading, pitch: -0.28, roll: 0 }, duration: 1.5,
+      });
+      setStatus('Your location is now the starting point.');
+    }, (e) => setError(e.message || 'Location permission was not granted.'), { enableHighAccuracy: true, timeout: 12000, maximumAge: 15000 });
+  };
+
+  const returnKigali = () => {
+    player.current = { lat: -1.9441, lng: 29.8739, heading: 0, mode: 'walk' };
+    setMode('walk'); route.current = []; routeIndex.current = 0; following.current = false; setIsFollowing(false);
+    setRouteInfo(null); setCoordinates('Kigali · Rwanda');
+    if (routeEntity.current && viewer.current) viewer.current.entities.remove(routeEntity.current);
+    routeEntity.current = null; setStatus('Returned to Kigali City.');
+  };
+
+  return (
+    <div className={'fixed inset-0 z-[80] bg-[#071019] text-white ' + (open ? '' : 'hidden')}>
+      <div ref={host} className="absolute inset-0" />
+      <div className="absolute inset-0 pointer-events-none bg-gradient-to-b from-[#071019]/65 via-transparent to-[#071019]/45" />
+      <header className="absolute top-0 inset-x-0 z-10 flex items-start justify-between gap-3 p-3 sm:p-5 pointer-events-none">
+        <div className="pointer-events-auto max-w-[min(90vw,420px)] rounded-2xl border border-white/15 bg-[#071019]/85 backdrop-blur-xl px-4 py-3 shadow-2xl">
+          <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.24em] text-emerald-300"><Compass className="w-3.5 h-3.5" /> Discover Rwanda</div>
+          <div className="mt-1 text-lg sm:text-xl font-bold tracking-tight">The Land of a Thousand Hills</div>
+          <div className="mt-1 text-[11px] text-slate-300 flex items-center gap-1.5"><MapPin className="w-3 h-3 text-sky-300" /> {coordinates}</div>
+          <div className="mt-1.5 text-[10px] text-slate-400">{status}</div>
+        </div>
+        <div className="pointer-events-auto flex gap-2">
+          <button onClick={locateMe} className="w-10 h-10 rounded-xl border border-white/15 bg-[#071019]/85 backdrop-blur-xl flex items-center justify-center" title="Use my location"><LocateFixed className="w-4 h-4 text-sky-300" /></button>
+          <button onClick={returnKigali} className="w-10 h-10 rounded-xl border border-white/15 bg-[#071019]/85 backdrop-blur-xl flex items-center justify-center" title="Return to Kigali"><RotateCcw className="w-4 h-4 text-emerald-300" /></button>
+          <button onClick={onClose} className="w-10 h-10 rounded-xl border border-white/15 bg-[#071019]/85 backdrop-blur-xl flex items-center justify-center" title="Close world"><X className="w-4 h-4" /></button>
+        </div>
+      </header>
+
+      <aside className="absolute left-3 top-[112px] sm:top-[122px] z-10 w-[min(340px,calc(100vw-24px))] max-h-[calc(100vh-160px)] overflow-y-auto custom-scroll rounded-2xl border border-white/15 bg-[#071019]/90 backdrop-blur-xl p-3 shadow-2xl">
+        <div className="flex items-center justify-between mb-2"><div className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-300">Choose transport</div><span className="text-[9px] text-emerald-300">REAL WORLD</span></div>
+        <div className="grid grid-cols-3 gap-1.5">
+          {(['walk', 'run', 'moto', 'car', 'minibus'] as TravelMode[]).map((item) => (
+            <button key={item} onClick={() => changeMode(item)} className={'rounded-xl border px-2 py-2 text-[11px] font-semibold flex flex-col items-center gap-1 ' + (mode === item ? 'border-emerald-300 bg-emerald-400/15 text-emerald-100' : 'border-white/10 bg-white/[0.04] text-slate-300')}>
+              {item === 'walk' || item === 'run' ? <Footprints className="w-4 h-4" /> : item === 'moto' ? <Bike className="w-4 h-4" /> : <CarFront className="w-4 h-4" />}
+              {MODES[item].label}
+            </button>
+          ))}
+        </div>
+        <div className="mt-3 border-t border-white/10 pt-3">
+          <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-300 mb-2">Find a real destination</div>
+          <div className="flex gap-1.5">
+            <input value={destination} onChange={(e) => setDestination(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void findRoute(); }} placeholder="Street, place, town or landmark" className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/30 px-3 py-2 text-xs text-white outline-none focus:border-sky-300" />
+            <button onClick={() => void findRoute()} disabled={routeLoading || !destination.trim()} className="rounded-lg bg-sky-500 px-3 text-slate-950 disabled:opacity-50" title="Find route">{routeLoading ? '...' : <Search className="w-4 h-4" />}</button>
+          </div>
+          <button onClick={() => setShowDestinations((value) => !value)} className="mt-2 text-[10px] text-sky-300">Explore destinations across all provinces ▾</button>
+          {showDestinations && <div className="mt-2 grid grid-cols-2 gap-1">{DESTINATIONS.map((place) => <button key={place} onClick={() => { setDestination(place); setShowDestinations(false); }} className="text-left rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1.5 text-[10px] text-slate-200">{place.replace(', Rwanda', '')}</button>)}</div>}
+          {routeInfo && <div className="mt-2 rounded-lg bg-sky-400/10 border border-sky-300/20 px-2.5 py-2 text-[10px] text-sky-100">{routeInfo}</div>}
+          {isFollowing ? <button onClick={() => { following.current = false; setIsFollowing(false); setStatus('Journey paused.'); }} className="mt-2 w-full rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-slate-950 flex items-center justify-center gap-2"><Pause className="w-3.5 h-3.5" /> Pause journey</button> : route.current.length > 1 ? <button onClick={() => { following.current = true; setIsFollowing(true); }} className="mt-2 w-full rounded-lg bg-emerald-400 px-3 py-2 text-xs font-bold text-slate-950 flex items-center justify-center gap-2"><Play className="w-3.5 h-3.5" /> Continue journey</button> : null}
+        </div>
+        {error && <div className="mt-3 rounded-lg border border-rose-300/25 bg-rose-400/10 px-3 py-2 text-[10px] leading-relaxed text-rose-100">{error}</div>}
+        <div className="mt-3 border-t border-white/10 pt-3">
+          <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-300 mb-1.5">Discover the five regions</div>
+          <div className="grid grid-cols-2 gap-1 text-[10px] text-slate-300">
+            <span className="rounded-lg bg-white/[0.05] px-2 py-1.5">Kigali City</span>
+            <span className="rounded-lg bg-white/[0.05] px-2 py-1.5">Northern Province</span>
+            <span className="rounded-lg bg-white/[0.05] px-2 py-1.5">Southern Province</span>
+            <span className="rounded-lg bg-white/[0.05] px-2 py-1.5">Eastern Province</span>
+            <span className="rounded-lg bg-white/[0.05] px-2 py-1.5 col-span-2">Western Province</span>
+          </div>
+        </div>
+      </aside>
+
+      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 w-[min(520px,calc(100vw-24px))] rounded-2xl border border-white/15 bg-[#071019]/88 backdrop-blur-xl px-3 py-2.5 shadow-2xl">
+        <div className="flex items-center justify-between gap-2 text-[10px] text-slate-300"><span><b className="text-white">{MODES[mode].label}</b> · WASD / arrow keys to move · A/D to turn</span><span className="text-emerald-300">Explore mode</span></div>
+        <div className="mt-2 flex items-center justify-center gap-2 md:hidden">
+          <button onPointerDown={() => setControl('ArrowLeft', true)} onPointerUp={() => setControl('ArrowLeft', false)} onPointerLeave={() => setControl('ArrowLeft', false)} className="h-11 w-12 rounded-xl border border-white/15 bg-white/10 flex items-center justify-center touch-none"><ArrowLeft className="w-5 h-5" /></button>
+          <div className="flex flex-col gap-1">
+            <button onPointerDown={() => setControl('ArrowUp', true)} onPointerUp={() => setControl('ArrowUp', false)} onPointerLeave={() => setControl('ArrowUp', false)} className="h-8 w-12 rounded-lg border border-white/15 bg-emerald-400/20 flex items-center justify-center touch-none"><ArrowUp className="w-4 h-4" /></button>
+            <button onPointerDown={() => setControl('ArrowDown', true)} onPointerUp={() => setControl('ArrowDown', false)} onPointerLeave={() => setControl('ArrowDown', false)} className="h-8 w-12 rounded-lg border border-white/15 bg-white/10 flex items-center justify-center touch-none"><ArrowDown className="w-4 h-4" /></button>
+          </div>
+          <button onPointerDown={() => setControl('ArrowRight', true)} onPointerUp={() => setControl('ArrowRight', false)} onPointerLeave={() => setControl('ArrowRight', false)} className="h-11 w-12 rounded-xl border border-white/15 bg-white/10 flex items-center justify-center touch-none"><ArrowRight className="w-5 h-5" /></button>
+        </div>
+      </div>
+      {!ready && <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#071019]/65 pointer-events-none"><div className="rounded-2xl border border-white/15 bg-[#071019]/90 px-5 py-4 text-center shadow-2xl"><div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-2 border-white/20 border-t-emerald-300" /><div className="text-sm font-semibold">Building the real Rwanda world</div><div className="mt-1 text-[11px] text-slate-400">{status}</div></div></div>}
+      <div className="absolute bottom-1 right-2 z-10 hidden sm:block text-[9px] text-white/55 pointer-events-none">Google Maps Platform · Rwanda GIS · © OpenStreetMap where shown</div>
+    </div>
+  );
+}

@@ -22,6 +22,7 @@ import { formatRaceTime, formatRwf, loadSaveData, persistSaveData } from './game
 import { Minimap } from './components/Minimap';
 import { GarageModal } from './components/GarageModal';
 import { RwandaAtlasModal, loadCachedElevationGrid } from './components/RwandaAtlasModal';
+import { RwandaImmersiveWorld } from './components/RwandaImmersiveWorld';
 
 const INITIAL_HUD: HudSnapshot = {
   gameState: 'title',
@@ -86,7 +87,7 @@ function RwandaEmblem() {
       viewBox="0 0 430 112"
       className="w-[310px] sm:w-[400px] h-auto"
       role="img"
-      aria-label="Rwanda Racing X"
+      aria-label="Discover Rwanda"
     >
       {/* Stylized sunlit hill crest silhouette + tricolor accent bar */}
       <path
@@ -108,7 +109,7 @@ function RwandaEmblem() {
         RWANDA
       </text>
       <text
-        x="194"
+        x="182"
         y="74"
         fill="#f59e0b"
         fontFamily="Chakra Petch, sans-serif"
@@ -138,7 +139,7 @@ function RwandaEmblem() {
         fontSize="11.5"
         letterSpacing="2.8"
       >
-        OPEN WORLD EDITION · KIGALI &amp; PROVINCES
+        REAL-WORLD EXPLORATION · KIGALI &amp; ALL PROVINCES
       </text>
     </svg>
   );
@@ -152,6 +153,7 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [garageOpen, setGarageOpen] = useState(false);
   const [atlasOpen, setAtlasOpen] = useState(false);
+  const [immersiveOpen, setImmersiveOpen] = useState(false);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [selectedTitleTrack, setSelectedTitleTrack] = useState<TrackId>('kigali_sprint');
@@ -266,7 +268,7 @@ export default function App() {
       {webglError && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-[#081016] p-8 text-center">
           <div className="max-w-md border border-white/15 bg-[#0f172a] rounded-xl p-6">
-            <h1 className="font-display text-2xl font-bold text-white mb-2">Rwanda Racing X</h1>
+            <h1 className="font-display text-2xl font-bold text-white mb-2">Discover Rwanda</h1>
             <p className="text-sm text-slate-300">{webglError}</p>
           </div>
         </div>
@@ -307,23 +309,11 @@ export default function App() {
                 <button
                   type="button"
                   data-start="true"
-                  onClick={(e) =>
-                    blurAndRun(e, () => engineRef.current?.startRace(selectedTitleTrack))
-                  }
-                  className="px-7 py-3 rounded-lg bg-amber-500 text-slate-950 font-display font-bold text-base tracking-wide hover:bg-amber-400 transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap shadow-lg"
+                  onClick={(e) => blurAndRun(e, () => setImmersiveOpen(true))}
+                  className="px-7 py-3 rounded-lg bg-emerald-400 text-slate-950 font-display font-bold text-base tracking-wide hover:bg-emerald-300 transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap shadow-lg"
                 >
-                  <Play className="w-4 h-4 fill-current" />
-                  Race Now
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) =>
-                    blurAndRun(e, () => engineRef.current?.startExplore(selectedTitleTrack))
-                  }
-                  className="px-5 py-3 rounded-lg bg-[#0d1924]/90 border border-white/25 text-white font-display font-semibold text-base hover:bg-[#162838] transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
-                >
-                  <Footprints className="w-4 h-4 text-emerald-400" />
-                  Explore
+                  <MapPin className="w-4 h-4" />
+                  Explore Real Rwanda
                 </button>
               </div>
               <div className="mt-2.5 flex flex-wrap gap-2">
@@ -348,43 +338,24 @@ export default function App() {
 
             <div className="hidden sm:block text-right hud-text-shadow">
               <div className="text-[11px] uppercase tracking-widest text-slate-300">
-                Active Car · {formatRwf(save.creditsRwf)}
+                Your Vehicle · {formatRwf(save.creditsRwf)}
               </div>
               <div className="font-display text-lg font-bold text-white">{currentCar.name}</div>
               <div className="text-xs text-slate-300">
-                Landmarks {save.discoveredLandmarks.length}/{TOTAL_LANDMARKS} · Wins {save.careerWins}
+                Discoveries {save.discoveredLandmarks.length}/{TOTAL_LANDMARKS}
               </div>
             </div>
           </div>
 
-          {/* Bottom destination selector strip + flat controls hint */}
+          {/* Real Rwanda regions */}
           <div className="space-y-3">
-            <div className="pointer-events-auto flex gap-2 overflow-x-auto custom-scroll pb-1">
-              {TRACKS.map((t) => {
-                const active = selectedTitleTrack === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={(e) => blurAndRun(e, () => handleSelectTrackFromTitle(t.id))}
-                    className={`shrink-0 text-left px-3.5 py-2.5 rounded-lg border transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-amber-500/20 border-amber-400 text-white'
-                        : 'bg-[#081016]/82 border-white/15 text-slate-300 hover:bg-[#11202c]'
-                    }`}
-                  >
-                    <div className="font-display font-bold text-xs tracking-wide whitespace-nowrap">
-                      {t.name}
-                    </div>
-                    <div className="text-[11px] text-slate-300/85 whitespace-nowrap">
-                      {t.region} · {t.difficulty}
-                    </div>
-                  </button>
-                );
-              })}
+            <div className="flex flex-wrap gap-2">
+              {['Kigali City', 'Northern Province', 'Southern Province', 'Eastern Province', 'Western Province'].map((region) => (
+                <span key={region} className="rounded-full border border-white/20 bg-[#081016]/75 px-3 py-2 text-xs text-slate-100 backdrop-blur-md">{region}</span>
+              ))}
             </div>
             <div className="text-xs text-slate-200/85 hud-text-shadow tracking-wide">
-              WASD / Arrows Drive · Shift Nitro · Space Drift / Jump · F Exit or Enter Car · C Camera · M Mute
+              WASD / Arrow keys move · A/D turn · Choose walking, running, moto taxi, car or minibus
             </div>
           </div>
         </div>
@@ -883,18 +854,10 @@ export default function App() {
             <div className="flex gap-2">
               <button
                 type="button"
-                data-start="true"
-                onClick={() => engineRef.current?.startRace(hud.trackId)}
-                className="flex-1 py-2.5 rounded-lg bg-amber-500 text-slate-950 font-display font-bold hover:bg-amber-400 cursor-pointer"
+                onClick={() => setImmersiveOpen(true)}
+                className="flex-1 py-2.5 rounded-lg bg-emerald-400 text-slate-950 font-display font-bold hover:bg-emerald-300 cursor-pointer"
               >
-                Race Again
-              </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.startExplore(hud.trackId)}
-                className="flex-1 py-2.5 rounded-lg bg-white/10 text-white font-semibold text-sm hover:bg-white/15 cursor-pointer"
-              >
-                Explore Map
+                Continue Discovering Rwanda
               </button>
             </div>
             <button
@@ -915,12 +878,14 @@ export default function App() {
         onUpdateSave={updateSave}
         onClose={() => setGarageOpen(false)}
       />
+      <RwandaImmersiveWorld open={immersiveOpen} onClose={() => setImmersiveOpen(false)} />
       <RwandaAtlasModal
         open={atlasOpen}
         currentTrackId={hud.trackId}
         onClose={() => setAtlasOpen(false)}
         onSelectTrack={handleAtlasLaunch}
         onElevationSynced={(grid) => engineRef.current?.applyElevationGrid(grid)}
+        onExploreWorld={() => setImmersiveOpen(true)}
       />
     </div>
   );

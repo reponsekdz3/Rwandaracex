@@ -20,6 +20,7 @@ interface RwandaAtlasModalProps {
   onClose: () => void;
   onSelectTrack: (trackId: TrackId, mode: 'race' | 'explore') => void;
   onElevationSynced?: (grid: ElevationGrid) => void;
+  onExploreWorld?: () => void;
 }
 
 interface NearbyLandmarkItem {
@@ -503,6 +504,7 @@ export function RwandaAtlasModal({
   onClose,
   onSelectTrack,
   onElevationSynced,
+  onExploreWorld,
 }: RwandaAtlasModalProps) {
   const [selectedId, setSelectedId] = useState<TrackId>(currentTrackId);
   const [routeSummary, setRouteSummary] = useState<RouteSummary | null>(null);
@@ -756,23 +758,14 @@ export function RwandaAtlasModal({
                 <button
                   type="button"
                   onClick={() => {
-                    onSelectTrack(selectedTrack.id, 'explore');
                     onClose();
+                    if (onExploreWorld) onExploreWorld();
+                    else onSelectTrack(selectedTrack.id, 'explore');
                   }}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg border border-white/20 text-white hover:bg-white/10 cursor-pointer whitespace-nowrap"
+                  className="px-5 py-2 text-xs font-bold rounded-lg bg-emerald-400 text-slate-950 hover:bg-emerald-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
-                  Explore on Foot / Drive
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSelectTrack(selectedTrack.id, 'race');
-                    onClose();
-                  }}
-                  className="px-5 py-2 text-xs font-bold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  Race Here
+                  <Navigation className="w-3.5 h-3.5" />
+                  Explore in Real 3D
                 </button>
               </div>
             </div>
