@@ -29,6 +29,21 @@ Discover Rwanda is a browser-based geographic exploration experience for Kigali 
 - Rwanda 10 m DEM (NLA / WASAC; CC BY 4.0): https://wasac-data.water-gis.com/dem/Rwanda_DEM-10m-ARD.cog.tif
 - Open-Meteo current weather API: https://open-meteo.com/
 
+## Streets, buildings, water and ambient world activity
+
+- **Street-level road geometry:** at close zoom, the scene requests OpenStreetMap highway ways for the current Rwanda viewport, including residential streets, tertiary roads, paths, footways and tracks where mapped. It streams a bounded viewport and refreshes as the player moves; it does not attempt to download every national street into the phone at once. OpenStreetMap is community-maintained, so completeness varies by location and its ODbL attribution/share-alike terms apply.
+- **Kigali building footprints:** the World Bank SPARC pilot ArcGIS layer provides 656,853 AI-derived footprints across Gasabo, Kicukiro and Nyarugenge. The app requests footprints for a small visible Kigali extent and extrudes only records with an available estimated height/floor count. Missing heights remain unextruded rather than being presented as surveyed measurements. The layer is not a nationwide building inventory.
+- **Water:** mapped OSM water polygons and river/stream ways are rendered as water geometry. Cesium's animated Water material is used when available, with a translucent mapped-water fallback.
+- **Ambient movement:** generic animated 3D pedestrian and vehicle actors move along mapped OSM paths/roads inside the loaded viewport. These are simulated ambient agents, not tracked real people, live traffic feeds, or representations of identifiable residents.
+- **Rain / wet-road response:** current precipitation changes the appearance of the streamed road overlay with a brighter, broader specular-style sheen. This is a real-time visual approximation; it is not a physically based reflection of every Google 3D building or a puddle simulation. Google Photorealistic 3D Tiles own their surface materials and are not modified by this overlay.
+- **Coverage honesty:** outside Kigali, detailed building geometry appears only where Google's photorealistic tiles or other published building datasets provide it. Do not infer a building exists from a procedural placeholder. National street coverage depends on OpenStreetMap and official road layers, and unmapped footpaths/private roads may be absent.
+
+### Additional source attribution
+
+- Kigali AI-derived building footprints (World Bank SPARC pilot): https://services7.arcgis.com/htgaiKX6RV2DDGgK/ArcGIS/rest/services/Kigali_Building_Use__Parcels_Zoning/FeatureServer/0 — 656,853 footprints; predicted use and partial estimated height/floor attributes. <https://www.worldbank.org/> and dataset service attribution must be retained.
+- OpenStreetMap roads, paths and mapped water: https://www.openstreetmap.org/copyright — ODbL attribution and share-alike requirements apply.
+- Khronos glTF CesiumMan sample for animated generic pedestrian actor: https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CesiumMan — Apache-2.0 sample asset.
+
 ## Explore modes
 
 - First-person walking and running.
