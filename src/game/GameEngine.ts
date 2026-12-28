@@ -161,6 +161,7 @@ export class GameEngine {
   // Loop & lifecycle
   private frameId = 0;
   private disposed = false;
+  private sceneReady = false;
   private lastFrameMs = 0;
   private lastHudMs = 0;
   private elapsed = 0;
@@ -177,48 +178,77 @@ export class GameEngine {
     this.callbacks = callbacks;
     this.sound = new SoundEngine(save.muted);
 
-    // Detect software WebGL strictly by renderer string (never UA)
-    this.isSoftwareGl = (() => {
-      const probe = document.createElement('canvas');
-      const gl = probe.getContext('webgl2') || probe.getContext('webgl');
-      if (!gl) return true;
-      const ext = gl.getExtension('WEBGL_debug_renderer_info');
-      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-      const gpu = String(gl.getParameter(param) || '');
-      gl.getExtension('WEBGL_lose_context')?.loseContext();
-      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-    })();
+    // Default to hardware mode; inspect the real renderer context after creation
+    // instead of opening a throwaway probe context (which can fail on Mali-400 MP GPUs).
+    this.isSoftwareGl = false;
 
-    this.initScene();
+    if (!this.initScene()) {
+      this.syncBodyState();
+      return;
+    }
+    this.sceneReady = true;
     this.loadTrack(this.trackId);
     this.attachEvents();
     this.syncBodyState();
     this.pushHud(true);
 
     this.lastFrameMs = performance.now();
-    this.scheduleNextFrame();
+    // Paint frame 0 right away so browsers never show a blank dark screen while waiting on the loop
+    this.tick();
   }
 
-  private initScene(): void {
-    try {
-      this.renderer = new THREE.WebGLRenderer({
-        antialias: !this.isSoftwareGl,
+  private initScene(): boolean {
+    const attempts: THREE.WebGLRendererParameters[] = [
+      {
+        antialias: true,
         powerPreference: 'high-performance',
-      });
+      },
+      {
+        antialias: false,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+        preserveDrawingBuffer: false,
+      },
+    ];
+    let created: THREE.WebGLRenderer | null = null;
+    for (let i = 0; i < attempts.length; i++) {
+      try {
+        created = new THREE.WebGLRenderer(attempts[i]);
+        if (i > 0) this.isSoftwareGl = true;
+        break;
+      } catch {
+        created = null;
+      }
+    }
+    if (!created) {
+      this.callbacks.onWebglError?.(
+        '3D WebGL preview is unavailable on this device or browser. You can still use the 2D Rwanda Map, Street View, places, and Vehicles.'
+      );
+      return false;
+    }
+    this.renderer = created;
+
+    try {
+      const gl = this.renderer.getContext();
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+      const gpu = String(gl.getParameter(param) || '');
+      if (/SwiftShader|llvmpipe|softpipe|Software|Basic Render|Mali-4/i.test(gpu)) {
+        this.isSoftwareGl = true;
+      }
     } catch {
-      this.callbacks.onWebglError?.('WebGL is unavailable in this browser.');
-      return;
+      this.isSoftwareGl = true;
     }
 
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
+    const w = Math.max(1, this.container.clientWidth || window.innerWidth || 1280);
+    const h = Math.max(1, this.container.clientHeight || window.innerHeight || 720);
     this.renderer.setSize(w, h);
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -230,30 +260,42 @@ export class GameEngine {
     });
 
     this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x284764);
     this.scene.fog = new THREE.FogExp2(0xe4c9ab, 0.00145);
 
     this.camera = new THREE.PerspectiveCamera(62, w / Math.max(1, h), 0.35, 1450);
     this.camera.position.set(0, 12, 200);
 
-    // Mandatory RoomEnvironment IBL reflections for metallic clearcoat supercars & glass
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    // RoomEnvironment IBL reflections for metallic clearcoat supercars & glass (hardware GPUs only)
+    if (!this.isSoftwareGl) {
+      try {
+        const pmrem = new THREE.PMREMGenerator(this.renderer);
+        this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        pmrem.dispose();
+      } catch {
+        // Continue safely without IBL if GPU driver rejects PMREM render target
+      }
+    }
 
     // Post-processing pipeline (RenderPass + subtle UnrealBloomPass + OutputPass) on GPU hardware
     if (!this.isSoftwareGl) {
-      const composer = new EffectComposer(this.renderer);
-      composer.addPass(new RenderPass(this.scene, this.camera));
-      const bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(Math.floor(w / 2), Math.floor(h / 2)),
-        0.32, // tasteful AAA glow without washing out daytime
-        0.45,
-        0.86
-      );
-      composer.addPass(bloomPass);
-      composer.addPass(new OutputPass());
-      this.composer = composer;
-      this.bloomPass = bloomPass;
+      try {
+        const composer = new EffectComposer(this.renderer);
+        composer.addPass(new RenderPass(this.scene, this.camera));
+        const bloomPass = new UnrealBloomPass(
+          new THREE.Vector2(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2))),
+          0.32, // tasteful AAA glow without washing out daytime
+          0.45,
+          0.86
+        );
+        composer.addPass(bloomPass);
+        composer.addPass(new OutputPass());
+        this.composer = composer;
+        this.bloomPass = bloomPass;
+      } catch {
+        this.composer = null;
+        this.bloomPass = null;
+      }
     }
 
     // 3-point outdoor lighting rig (single shadow-casting sun)
@@ -264,7 +306,8 @@ export class GameEngine {
     this.sunLight.position.set(140, 110, -160);
     if (!this.isSoftwareGl) {
       this.sunLight.castShadow = true;
-      this.sunLight.shadow.mapSize.set(2048, 2048);
+      const shadowRes = window.innerWidth < 768 ? 1024 : 2048;
+      this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);
       const d = 72;
       this.sunLight.shadow.camera.left = -d;
       this.sunLight.shadow.camera.right = d;
@@ -336,6 +379,7 @@ export class GameEngine {
     this.rainLines = new THREE.LineSegments(rainGeo, rainMat);
     this.rainLines.visible = false;
     this.scene.add(this.rainLines);
+    return true;
   }
 
   private clearDynamicActors(): void {
@@ -355,6 +399,7 @@ export class GameEngine {
 
   public loadTrack(trackId: TrackId): void {
     this.trackId = trackId;
+    if (!this.sceneReady || !this.scene) return;
     this.track = getTrackById(trackId);
     this.curve = buildTrackCurve(this.track);
 
@@ -382,7 +427,11 @@ export class GameEngine {
     this.spawnActors();
 
     if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // Proceed without blocking pre-compilation if driver rejects shader prewarm
+      }
     }
     this.pushHud(true);
   }
@@ -393,6 +442,7 @@ export class GameEngine {
    */
   public applyElevationGrid(grid: ElevationGrid): void {
     setTrackElevationGrid(grid.trackId, grid);
+    if (!this.sceneReady) return;
     if (grid.trackId === this.trackId) {
       this.loadTrack(this.trackId);
       this.showToast(
@@ -516,6 +566,7 @@ export class GameEngine {
   // ---- Public API for React UI ----
 
   public startRace(trackId?: TrackId): void {
+    if (!this.sceneReady) return;
     this.playMode = 'race';
     this.gameState = 'playing';
     this.keys.clear();
@@ -527,9 +578,11 @@ export class GameEngine {
     this.syncBodyState();
     this.showToast(`Race started: ${this.track.name}`);
     this.pushHud(true);
+    this.renderNow();
   }
 
   public startExplore(trackId?: TrackId): void {
+    if (!this.sceneReady) return;
     this.playMode = 'explore';
     this.gameState = 'playing';
     this.keys.clear();
@@ -541,18 +594,22 @@ export class GameEngine {
     this.syncBodyState();
     this.showToast('Explore mode · Press F to exit car & climb hills');
     this.pushHud(true);
+    this.renderNow();
   }
 
   public restart(): void {
+    if (!this.sceneReady) return;
     this.sound.unlock();
     this.keys.clear();
     this.gameState = 'playing';
     this.spawnActors();
     this.syncBodyState();
     this.pushHud(true);
+    this.renderNow();
   }
 
   public togglePause(): void {
+    if (!this.sceneReady) return;
     if (this.gameState === 'playing') {
       this.gameState = 'paused';
       this.keys.clear();
@@ -580,6 +637,7 @@ export class GameEngine {
       nextSave.carColors[nextSave.selectedCar] !== this.save.carColors[this.save.selectedCar];
     this.save = nextSave;
     this.sound.setMuted(nextSave.muted);
+    if (!this.sceneReady) return;
     if (carChanged || colorChanged) {
       this.rebuildPlayerCar();
       const spec = getCarById(this.save.selectedCar);
@@ -587,8 +645,10 @@ export class GameEngine {
         spec,
         this.save.upgrades[spec.id] ?? { engine: 0, handling: 0, nitro: 0, brakes: 0 }
       );
-      this.carState.maxNitro = stats.nitroCapacity;
-      this.carState.nitro = Math.min(this.carState.nitro, stats.nitroCapacity);
+      if (this.carState) {
+        this.carState.maxNitro = stats.nitroCapacity;
+        this.carState.nitro = Math.min(this.carState.nitro, stats.nitroCapacity);
+      }
     }
     this.pushHud(true);
   }
@@ -650,9 +710,9 @@ export class GameEngine {
   public setWeather(w: WeatherMode): void {
     this.weather = w;
     this.rainActive = w === 'rain' || w === 'storm';
-    this.rainLines.visible = this.rainActive;
+    if (this.rainLines) this.rainLines.visible = this.rainActive;
     if (w !== 'storm') this.stormFlash = 0;
-    if (this.world) {
+    if (this.sceneReady && this.world) {
       applyEnvironmentLighting(
         this.world,
         this.track,
@@ -719,8 +779,8 @@ export class GameEngine {
     this.touchState = { ...this.touchState, ...patch };
   }
 
-  public getTrackCurve(): TrackCurveData {
-    return this.curve;
+  public getTrackCurve(): TrackCurveData | null {
+    return this.sceneReady ? this.curve ?? null : null;
   }
 
   public getMinimapState(): {
@@ -732,6 +792,17 @@ export class GameEngine {
     carZ: number;
     ai: Array<{ x: number; z: number; color: string }>;
   } {
+    if (!this.sceneReady || !this.carState || !this.footState) {
+      return {
+        playerX: 0,
+        playerZ: 0,
+        playerHeading: 0,
+        onFoot: false,
+        carX: 0,
+        carZ: 0,
+        ai: [],
+      };
+    }
     return {
       playerX: this.controlMode === 'foot' ? this.footState.x : this.carState.x,
       playerZ: this.controlMode === 'foot' ? this.footState.z : this.carState.z,
@@ -836,7 +907,7 @@ export class GameEngine {
   private afterDraw(cb: () => void): void {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (typeof gl.fenceSync !== 'function') {
-      this.frameId = window.setTimeout(cb, 80);
+      this.frameId = window.setTimeout(cb, 32);
       return;
     }
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -851,7 +922,7 @@ export class GameEngine {
         this.frameId = window.setTimeout(poll, 5);
       } else {
         if (sync) gl.deleteSync(sync);
-        this.frameId = window.setTimeout(cb, 80);
+        this.frameId = window.setTimeout(cb, 24);
       }
     };
     this.frameId = window.setTimeout(poll, 5);
@@ -1037,11 +1108,7 @@ export class GameEngine {
         this.timeOfDay === 'night' ? 0.56 : this.timeOfDay === 'dusk' ? 0.44 : 0.28;
     }
 
-    if (this.composer) {
-      this.composer.render();
-    } else {
-      this.renderer.render(this.scene, this.camera);
-    }
+    this.renderNow();
 
     if (now - this.lastHudMs > 110) {
       this.pushHud(false);
@@ -1049,6 +1116,26 @@ export class GameEngine {
     }
     this.scheduleNextFrame();
   };
+
+  private renderNow(): void {
+    if (!this.sceneReady || !this.renderer || !this.scene || !this.camera) return;
+    if (this.composer) {
+      try {
+        this.composer.render();
+      } catch {
+        this.composer.dispose();
+        this.composer = null;
+        this.bloomPass = null;
+        this.renderer.render(this.scene, this.camera);
+      }
+    } else {
+      try {
+        this.renderer.render(this.scene, this.camera);
+      } catch (err) {
+        console.warn('[Discover Rwanda] render frame skipped:', err);
+      }
+    }
+  }
 
   private updatePlaying(dt: number): void {
     const input: InputState = {
@@ -1477,6 +1564,7 @@ export class GameEngine {
 
   private pushHud(force: boolean): void {
     if (!force && this.disposed) return;
+    if (!this.sceneReady || !this.carState || !this.footState || !this.track) return;
     const isFoot = this.controlMode === 'foot';
     const px = isFoot ? this.footState.x : this.carState.x;
     const pz = isFoot ? this.footState.z : this.carState.z;

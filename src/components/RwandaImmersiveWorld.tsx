@@ -655,14 +655,25 @@ export function RwandaImmersiveWorld({
         setStatus('Loading the geospatial renderer...');
         const C = await loadCesium();
         if (destroyed.current || !host.current) return;
-        const v = new C.Viewer(host.current, {
+        let v: any;
+        const baseViewerOpts = {
           animation: false, timeline: false, baseLayerPicker: false, baseLayer: false, geocoder: false,
           homeButton: false, sceneModePicker: false, navigationHelpButton: false,
           fullscreenButton: false, infoBox: false, selectionIndicator: false,
           scene3DOnly: true, requestRenderMode: false,
           terrainProvider: new C.EllipsoidTerrainProvider(),
-          contextOptions: { webgl: { alpha: false, antialias: true, powerPreference: 'high-performance' } },
-        });
+        };
+        try {
+          v = new C.Viewer(host.current, {
+            ...baseViewerOpts,
+            contextOptions: { webgl: { alpha: false, antialias: true, powerPreference: 'high-performance' } },
+          });
+        } catch {
+          v = new C.Viewer(host.current, {
+            ...baseViewerOpts,
+            contextOptions: { webgl: { alpha: false, antialias: false, powerPreference: 'default', failIfMajorPerformanceCaveat: false } },
+          });
+        }
         viewer.current = v;
         v.resolutionScale = window.innerWidth < 768 ? 0.72 : Math.min(1.15, window.devicePixelRatio || 1);
         if (typeof ResizeObserver !== 'undefined') {
@@ -683,6 +694,8 @@ export function RwandaImmersiveWorld({
           }
         };
         window.addEventListener('resize', resizeHandler.current, { passive: true });
+        v.scene.backgroundColor = C.Color.fromCssColorString('#244a6e');
+        v.scene.globe.baseColor = C.Color.fromCssColorString('#1d3b2c');
         v.scene.globe.depthTestAgainstTerrain = true;
         v.scene.globe.enableLighting = true;
         v.scene.globe.showGroundAtmosphere = true;
@@ -697,7 +710,7 @@ export function RwandaImmersiveWorld({
         } catch (terrainError) { console.warn('[Discover Rwanda] elevation terrain fallback:', terrainError); }
         v.scene.screenSpaceCameraController.minimumZoomDistance = 2;
         v.scene.screenSpaceCameraController.maximumZoomDistance = 25000000;
-        const osm = v.imageryLayers.addImageryProvider(new C.UrlTemplateImageryProvider({
+        v.imageryLayers.addImageryProvider(new C.UrlTemplateImageryProvider({
           url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
           credit: '© OpenStreetMap contributors', maximumLevel: 19,
         }));
@@ -732,18 +745,26 @@ export function RwandaImmersiveWorld({
             if (typeof C.createGooglePhotorealistic3DTileset !== 'function') {
               throw new Error('Google 3D Tiles loader is not available in this CesiumJS version.');
             }
-            const tileset = await C.createGooglePhotorealistic3DTileset();
+            const tileset = await Promise.race([
+              C.createGooglePhotorealistic3DTileset(),
+              new Promise((_, reject) => setTimeout(() => reject(new Error('3D Tiles timeout')), 6500)),
+            ]);
             if (destroyed.current) { tileset.destroy?.(); return; }
             tileset.showCreditsOnScreen = true;
             tileset.maximumScreenSpaceError = window.innerWidth < 768 ? 22 : 12;
+            tileset.tileFailed?.addEventListener?.((ev: any) => {
+              if (ev?.error) reportIfQuotaError(ev.error);
+            });
             v.scene.primitives.add(tileset);
-            v.imageryLayers.remove(osm, true);
-            v.scene.globe.show = false;
-            setStatus('Google Photorealistic 3D Tiles connected · real Rwanda world live');
+            // Keep the real terrain & OpenStreetMap globe visible underneath so areas without
+            // photogrammetry coverage or slow tiles never render as a black void.
+            v.scene.globe.show = true;
+            setStatus('Google Photorealistic 3D Tiles connected · terrain fallback active');
           } catch (e) {
             reportIfQuotaError(e);
             console.warn('[Discover Rwanda] Google 3D tiles:', e);
-            setStatus('Rwanda GIS online · Google 3D Tiles unavailable; public basemap fallback active');
+            v.scene.globe.show = true;
+            setStatus('Rwanda GIS online · terrain & map basemap active');
           }
 
           // Resolve starting point (initialTarget if provided, otherwise real Kigali City center via Places API New)
@@ -945,7 +966,12 @@ export function RwandaImmersiveWorld({
         };
         frame.current = requestAnimationFrame(tick);
       } catch (e) {
-        if (!destroyed.current) setStatus(e instanceof Error ? e.message : 'The Rwanda world could not initialize.');
+        if (!destroyed.current) {
+          const msg = e instanceof Error ? e.message : 'The Rwanda world could not initialize.';
+          setStatus(msg);
+          setError(msg + ' — You can close this view and use the 2D Rwanda Map & Street View.');
+          setReady(true);
+        }
       }
     };
     void initialize();

@@ -85,8 +85,8 @@ function compassLabel(deg: number): string {
 function RwandaEmblem() {
   return (
     <svg
-      viewBox="0 0 430 112"
-      className="w-[310px] sm:w-[400px] h-auto"
+      viewBox="0 0 490 112"
+      className="w-[320px] sm:w-[440px] h-auto"
       role="img"
       aria-label="Discover Rwanda"
     >
@@ -95,9 +95,9 @@ function RwandaEmblem() {
         d="M8 28 L34 12 L58 24 L82 8 L108 26 L132 16 L156 28 Z"
         fill="rgba(255,255,255,0.22)"
       />
-      <rect x="8" y="32" width="128" height="4" fill="#00A1DE" />
-      <rect x="140" y="32" width="128" height="4" fill="#FAD201" />
-      <rect x="272" y="32" width="128" height="4" fill="#20603D" />
+      <rect x="8" y="32" width="138" height="4" fill="#00A1DE" />
+      <rect x="150" y="32" width="138" height="4" fill="#FAD201" />
+      <rect x="292" y="32" width="138" height="4" fill="#20603D" />
       <text
         x="8"
         y="74"
@@ -134,11 +134,11 @@ function RwandaEmblem() {
       <text
         x="9"
         y="98"
-        fill="rgba(226,232,240,0.9)"
+        fill="rgba(226,232,240,0.92)"
         fontFamily="Plus Jakarta Sans, sans-serif"
         fontWeight="600"
         fontSize="11.5"
-        letterSpacing="2.8"
+        letterSpacing="2.0"
       >
         REAL-WORLD EXPLORATION · KIGALI &amp; ALL PROVINCES
       </text>
@@ -177,46 +177,56 @@ export default function App() {
 
   useEffect(() => {
     if (!canvasMountRef.current) return;
-    const engine = new GameEngine(canvasMountRef.current, saveRef.current, {
-      onHudUpdate: (snap) => setHud(snap),
-      onSaveUpdate: (next) => {
-        setSave(next);
-        persistSaveData(next);
-      },
-      onWebglError: (msg) => setWebglError(msg),
-    });
-    engineRef.current = engine;
+    let engine: GameEngine | null = null;
+    try {
+      engine = new GameEngine(canvasMountRef.current, saveRef.current, {
+        onHudUpdate: (snap) => setHud(snap),
+        onSaveUpdate: (next) => {
+          setSave(next);
+          persistSaveData(next);
+        },
+        onWebglError: (msg) => setWebglError(msg),
+      });
+      engineRef.current = engine;
 
-    const params = new URLSearchParams(window.location.search);
-    const trackParam = params.get('track') as TrackId | null;
-    const validTrack = trackParam && TRACKS.some((t) => t.id === trackParam) ? trackParam : null;
-    if (validTrack) {
-      setSelectedTitleTrack(validTrack);
-      engine.loadTrack(validTrack);
-      const cached = loadCachedElevationGrid(validTrack);
-      if (cached) engine.applyElevationGrid(cached);
-    } else {
-      const cached = loadCachedElevationGrid('kigali_sprint');
-      if (cached) engine.applyElevationGrid(cached);
-    }
+      const params = new URLSearchParams(window.location.search);
+      const trackParam = params.get('track') as TrackId | null;
+      const validTrack = trackParam && TRACKS.some((t) => t.id === trackParam) ? trackParam : null;
+      if (validTrack) {
+        setSelectedTitleTrack(validTrack);
+        engine.loadTrack(validTrack);
+        const cached = loadCachedElevationGrid(validTrack);
+        if (cached) engine.applyElevationGrid(cached);
+      } else {
+        const cached = loadCachedElevationGrid('kigali_sprint');
+        if (cached) engine.applyElevationGrid(cached);
+      }
 
-    const timeParam = params.get('time') as TimeOfDay | null;
-    if (timeParam && VALID_TIMES.includes(timeParam)) {
-      engine.setTimeOfDay(timeParam);
-    }
-    const weatherParam = params.get('weather') as WeatherMode | null;
-    if (weatherParam && VALID_WEATHERS.includes(weatherParam)) {
-      engine.setWeather(weatherParam);
-    }
+      const timeParam = params.get('time') as TimeOfDay | null;
+      if (timeParam && VALID_TIMES.includes(timeParam)) {
+        engine.setTimeOfDay(timeParam);
+      }
+      const weatherParam = params.get('weather') as WeatherMode | null;
+      if (weatherParam && VALID_WEATHERS.includes(weatherParam)) {
+        engine.setWeather(weatherParam);
+      }
 
-    if (params.get('autostart') === '1') {
-      const mode = params.get('mode') === 'race' ? 'race' : 'explore';
-      if (mode === 'explore') engine.startExplore(validTrack ?? undefined);
-      else engine.startRace(validTrack ?? undefined);
+      if (params.get('autostart') === '1') {
+        const mode = params.get('mode') === 'race' ? 'race' : 'explore';
+        if (mode === 'explore') engine.startExplore(validTrack ?? undefined);
+        else engine.startRace(validTrack ?? undefined);
+      }
+    } catch (err) {
+      console.error('[Discover Rwanda] GameEngine startup error:', err);
+      setWebglError(err instanceof Error ? err.message : 'Unable to start the 3D scene in this browser.');
     }
 
     return () => {
-      engine.dispose();
+      try {
+        engine?.dispose();
+      } catch {
+        // ignore dispose errors
+      }
       engineRef.current = null;
     };
   }, []);
@@ -266,12 +276,49 @@ export default function App() {
         className="absolute inset-0 w-full h-full"
       />
 
-      {/* WebGL fallback notice if unavailable */}
+      {/* Non-WebGL scenic Rwanda fallback backdrop so low-GPU devices never see a black screen */}
       {webglError && (
-        <div className="absolute inset-0 z-50 flex items-center justify-center bg-[#081016] p-8 text-center">
-          <div className="max-w-md border border-white/15 bg-[#0f172a] rounded-xl p-6">
-            <h1 className="font-display text-2xl font-bold text-white mb-2">Discover Rwanda</h1>
-            <p className="text-sm text-slate-300">{webglError}</p>
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 z-0 overflow-hidden bg-gradient-to-b from-[#17486d] via-[#3c6e85] to-[#1a3a2b]"
+        >
+          <div className="absolute right-[14%] top-[14%] h-48 w-48 rounded-full bg-amber-300/35 blur-3xl" />
+          <svg
+            viewBox="0 0 1440 420"
+            preserveAspectRatio="none"
+            className="absolute bottom-0 left-0 h-[56%] w-full"
+          >
+            <path
+              d="M0 190 Q240 110 480 175 T960 145 T1440 185 L1440 420 L0 420 Z"
+              fill="#274e47"
+            />
+            <path
+              d="M0 245 Q280 165 560 225 T1120 195 T1440 240 L1440 420 L0 420 Z"
+              fill="#1d4436"
+            />
+            <path
+              d="M0 305 Q320 235 660 295 T1260 265 T1440 310 L1440 420 L0 420 Z"
+              fill="#112b22"
+            />
+          </svg>
+        </div>
+      )}
+
+      {/* Non-blocking WebGL compatibility notice */}
+      {webglError && (
+        <div className="fixed bottom-4 right-4 z-40 max-w-sm rounded-xl border border-amber-300/30 bg-[#0d1924]/92 px-4 py-3 text-left shadow-xl backdrop-blur-md">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-amber-300">2D Compatibility Mode</p>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-200">{webglError}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setWebglError(null)}
+              className="text-[11px] font-semibold text-slate-400 hover:text-white cursor-pointer"
+            >
+              Hide
+            </button>
           </div>
         </div>
       )}
