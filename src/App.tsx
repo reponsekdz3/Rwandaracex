@@ -154,7 +154,18 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [garageOpen, setGarageOpen] = useState(false);
   const [atlasOpen, setAtlasOpen] = useState(false);
-  const [immersiveOpen, setImmersiveOpen] = useState(false);
+  const [webglAvailable] = useState(() => {
+    try {
+      const probe = document.createElement('canvas');
+      const context = probe.getContext('webgl2') || probe.getContext('webgl');
+      const supported = Boolean(context);
+      if (context) context.getExtension('WEBGL_lose_context')?.loseContext();
+      return supported;
+    } catch {
+      return false;
+    }
+  });
+  const [immersiveOpen, setImmersiveOpen] = useState(true);
   const [immersiveTarget, setImmersiveTarget] = useState<WorldLaunchTarget | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
@@ -176,6 +187,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (immersiveOpen) return;
     if (!canvasMountRef.current) return;
     let engine: GameEngine | null = null;
     try {
@@ -229,7 +241,7 @@ export default function App() {
       }
       engineRef.current = null;
     };
-  }, []);
+  }, [immersiveOpen]);
 
   const currentTrack = getTrackById(hud.trackId);
   const currentCar = getCarById(save.selectedCar);
@@ -276,53 +288,6 @@ export default function App() {
         className="absolute inset-0 w-full h-full"
       />
 
-      {/* Non-WebGL scenic Rwanda fallback backdrop so low-GPU devices never see a black screen */}
-      {webglError && (
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 z-0 overflow-hidden bg-gradient-to-b from-[#17486d] via-[#3c6e85] to-[#1a3a2b]"
-        >
-          <div className="absolute right-[14%] top-[14%] h-48 w-48 rounded-full bg-amber-300/35 blur-3xl" />
-          <svg
-            viewBox="0 0 1440 420"
-            preserveAspectRatio="none"
-            className="absolute bottom-0 left-0 h-[56%] w-full"
-          >
-            <path
-              d="M0 190 Q240 110 480 175 T960 145 T1440 185 L1440 420 L0 420 Z"
-              fill="#274e47"
-            />
-            <path
-              d="M0 245 Q280 165 560 225 T1120 195 T1440 240 L1440 420 L0 420 Z"
-              fill="#1d4436"
-            />
-            <path
-              d="M0 305 Q320 235 660 295 T1260 265 T1440 310 L1440 420 L0 420 Z"
-              fill="#112b22"
-            />
-          </svg>
-        </div>
-      )}
-
-      {/* Non-blocking WebGL compatibility notice */}
-      {webglError && (
-        <div className="fixed bottom-4 right-4 z-40 max-w-sm rounded-xl border border-amber-300/30 bg-[#0d1924]/92 px-4 py-3 text-left shadow-xl backdrop-blur-md">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="text-xs font-semibold text-amber-300">2D Compatibility Mode</p>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-200">{webglError}</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setWebglError(null)}
-              className="text-[11px] font-semibold text-slate-400 hover:text-white cursor-pointer"
-            >
-              Hide
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Conditional Google Maps demo quota banner (only shown when event fires) */}
       {quotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm flex items-center justify-center gap-3">
@@ -349,7 +314,7 @@ export default function App() {
       )}
 
       {/* ======================== TITLE SCREEN ======================== */}
-      {hud.gameState === 'title' && (
+      {hud.gameState === 'title' && !immersiveOpen && (
         <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-6 sm:p-10 bg-gradient-to-r from-[#060d14]/82 via-[#060d14]/35 to-transparent">
           <div className="flex items-start justify-between gap-4">
             <div className="pointer-events-auto max-w-lg">
@@ -930,7 +895,7 @@ export default function App() {
       <RwandaImmersiveWorld
         open={immersiveOpen}
         initialTarget={immersiveTarget}
-        onClose={() => setImmersiveOpen(false)}
+        onClose={() => setImmersiveOpen(webglAvailable)}
       />
       <RwandaAtlasModal
         open={atlasOpen}
