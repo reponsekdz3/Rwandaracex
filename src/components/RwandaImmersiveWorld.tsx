@@ -216,6 +216,8 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
   const [weatherReport, setWeatherReport] = useState<RwandaWeather | null>(null);
   const [weatherError, setWeatherError] = useState<string | null>(null);
   const [adminVisible, setAdminVisible] = useState<Record<AdminLayerKey, boolean>>({ province: true, sector: true, cell: false, village: false });
+  const adminVisibleRef = useRef(adminVisible);
+  adminVisibleRef.current = adminVisible;
 
   const setControl = (key: string, active: boolean) => {
     if (active) keys.current.add(key); else keys.current.delete(key);
@@ -395,7 +397,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
         v.scene.globe.showGroundAtmosphere = true;
         v.clock.currentTime = C.JulianDate.now();
         v.clock.shouldAnimate = true;
-        v.clock.multiplier = 60;
+        v.clock.multiplier = 1;
         try {
           if (C.ArcGISTiledElevationTerrainProvider?.fromUrl) {
             const terrain = await C.ArcGISTiledElevationTerrainProvider.fromUrl('https://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer');
@@ -421,7 +423,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
         setStatus('Streaming official Rwanda administrative boundaries and roads...');
         void loadDistricts(v, C, controller.signal).catch((e) => console.warn('[Discover Rwanda] NISR boundaries:', e));
         void loadRoads(v, C, controller.signal).catch((e) => console.warn('[Discover Rwanda] Rwanda road network:', e));
-        (Object.keys(ADMIN_LAYERS) as AdminLayerKey[]).filter((key) => adminVisible[key]).forEach((key) => {
+        (Object.keys(ADMIN_LAYERS) as AdminLayerKey[]).filter((key) => adminVisibleRef.current[key]).forEach((key) => {
           void loadAdminLayer(v, C, key, controller.signal).catch((e) => console.warn('[Discover Rwanda] ' + key + ' boundaries:', e));
         });
         void fetchLocalWeather(player.current.lat, player.current.lng, controller.signal).catch((e) => setWeatherError(e instanceof Error ? e.message : 'Weather unavailable.'));
@@ -440,7 +442,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
             v.scene.primitives.add(tileset);
             v.imageryLayers.remove(osm, true);
             v.scene.globe.show = false;
-            setStatus('Google 3D Tiles connected · real Rwanda terrain and covered 3D surfaces');
+            setStatus('Google Photorealistic 3D Tiles connected · detailed surfaces only where covered');
           } catch (e) {
             console.warn('[Discover Rwanda] Google 3D tiles:', e);
             setStatus('Rwanda GIS online · Google 3D Tiles unavailable; public basemap fallback active');
