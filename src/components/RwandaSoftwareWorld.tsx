@@ -504,8 +504,12 @@ export function RwandaSoftwareWorld(props: Props) {
       for (const triangle of triangles) {
         const va = triangle.a, vb = triangle.b, vc = triangle.c;
         const pa = va.projected!, pb = vb.projected!, pc = vc.projected!;
-        const ax = vb.geo.lng - va.geo.lng, ay = vb.geo.lat - va.geo.lat, az = vb.elevation - va.elevation;
-        const bx = vc.geo.lng - va.geo.lng, by = vc.geo.lat - va.geo.lat, bz = vc.elevation - va.elevation;
+        const ax = (vb.geo.lng - va.geo.lng) * 111320 * latScale;
+        const ay = (vb.geo.lat - va.geo.lat) * 110540;
+        const az = vb.elevation - va.elevation;
+        const bx = (vc.geo.lng - va.geo.lng) * 111320 * latScale;
+        const by = (vc.geo.lat - va.geo.lat) * 110540;
+        const bz = vc.elevation - va.elevation;
         const nx = ay * bz - az * by;
         const ny = az * bx - ax * bz;
         const nz = ax * by - ay * bx;
@@ -553,6 +557,36 @@ export function RwandaSoftwareWorld(props: Props) {
           const foot = ['footway', 'path', 'pedestrian', 'steps', 'track'].includes(tags.highway);
           const major = ['motorway', 'trunk', 'primary', 'secondary'].includes(tags.highway);
           drawPolyline(way.geometry, foot ? '#d2c6ad' : major ? '#e0c18b' : '#a9a99b', foot ? 1.7 : major ? 5.2 : 3.2, 0.95);
+        }
+      }
+
+      // Draw mapped lakes, ponds and waterways on top of the elevation surface.
+      for (const way of osmWays) {
+        if (way.tags.natural === 'water' && way.geometry.length >= 4 &&
+            distanceMeters(way.geometry[0], way.geometry[way.geometry.length - 1]) < 8) {
+          const ring = way.geometry.slice(0, -1);
+          const projected = ring.map((point) => {
+            const elevation = sampleHeight(patch, point.lat, point.lng) ?? ground;
+            return project(point, elevation + 0.8);
+          });
+          if (projected.some((point) => !point)) continue;
+          ctx.save();
+          ctx.fillStyle = 'rgba(37, 139, 181, 0.78)';
+          ctx.strokeStyle = 'rgba(157, 224, 244, 0.72)';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          projected.forEach((point, index) => {
+            if (!point) return;
+            if (index === 0) ctx.moveTo(point.x, point.y);
+            else ctx.lineTo(point.x, point.y);
+          });
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        } else if (way.tags.waterway) {
+          const riverWidth = way.tags.waterway === 'river' ? 3.8 : way.tags.waterway === 'stream' ? 1.8 : 2.6;
+          drawPolyline(way.geometry, '#54bddd', riverWidth, 0.9);
         }
       }
 
