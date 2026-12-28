@@ -123,8 +123,33 @@ async function geocode(query: string, key: string): Promise<GeoPoint> {
     componentRestrictions: { country: 'RW' },
   });
   const result = response.results?.[0];
-  if (!result) throw new Error('Google could not find that destination in Rwanda.');
-  return { lat: result.geometry.location.lat(), lng: result.geometry.location.lng() };
+  if (result) return { lat: result.geometry.location.lat(), lng: result.geometry.location.lng() };
+
+  // Official village gazetteer fallback makes local administrative names searchable
+  // even when Google's address index does not contain an individual Umudugudu.
+  const term = query.split(',')[0].trim().replace(/'/g, "''").toUpperCase();
+  if (term.length >= 2) {
+    const where = ["village", "cell", "sector", "district", "province"]
+      .map((field) => "UPPER(" + field + ") LIKE '%" + term + "%'").join(" OR ");
+    const params = new URLSearchParams({
+      where: "(" + where + ")", outFields: "village,cell,sector,district,province",
+      returnGeometry: "true", outSR: "4326", resultRecordCount: "12", f: "geojson",
+    });
+    const gazetteer = await fetch("https://gh.space.gov.rw/server/rest/services/Admin_Boundaries/MapServer/4/query?" + params.toString());
+    if (gazetteer.ok) {
+      const data = await gazetteer.json();
+      const feature = data.features?.[0];
+      const ring = feature?.geometry?.coordinates?.[0];
+      if (Array.isArray(ring) && ring.length) {
+        const center = ring.reduce((acc: { lng: number; lat: number }, point: number[]) => ({
+          lng: acc.lng + Number(point[0]) / ring.length,
+          lat: acc.lat + Number(point[1]) / ring.length,
+        }), { lng: 0, lat: 0 });
+        return center;
+      }
+    }
+  }
+  throw new Error('No Google address or matching official Rwanda village/cell/sector/district was found. Try the local name followed by its district.');
 }
 async function googleRoute(origin: GeoPoint, target: GeoPoint, mode: TravelMode, key: string): Promise<{ points: GeoPoint[]; distance: number; duration: string }> {
   const maps = await loadGoogleMaps(key);
