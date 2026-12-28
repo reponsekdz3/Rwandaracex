@@ -108,7 +108,7 @@ async function geocode(query: string, key: string): Promise<GeoPoint> {
   if (!result) throw new Error('Google could not find that destination in Rwanda.');
   return { lat: result.geometry.location.lat(), lng: result.geometry.location.lng() };
 }
-async function googleRoute(origin: GeoPoint, target: GeoPoint, mode: TravelMode, key: string) {
+async function googleRoute(origin: GeoPoint, target: GeoPoint, mode: TravelMode, key: string): Promise<{ points: GeoPoint[]; distance: number; duration: string }> {
   const maps = await loadGoogleMaps(key);
   const routesLibrary = await maps.importLibrary('routes');
   const request: any = {
@@ -439,7 +439,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
       if (routeEntity.current) v.entities.remove(routeEntity.current);
       routeEntity.current = v.entities.add({
         polyline: {
-          positions: C.Cartesian3.fromDegreesArray(result.points.flatMap((p) => [p.lng, p.lat])),
+          positions: C.Cartesian3.fromDegreesArray(result.points.flatMap((p: GeoPoint) => [p.lng, p.lat])),
           width: 8, clampToGround: true,
           material: new C.PolylineGlowMaterialProperty({ glowPower: 0.18, color: C.Color.fromCssColorString('#37d8ff') }),
         },
