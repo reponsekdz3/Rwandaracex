@@ -1,6 +1,10 @@
 {
-  "name": "Rwanda Racing X",
-  "description": "Open-world 3D Rwanda racing and foot exploration across Kigali and all four provinces, paired with a live Google Maps Rwanda Atlas.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "name": "Discover Rwanda",
+  "description": "Immersive real-world Rwanda exploration with Google Photorealistic 3D Tiles, official Rwanda GIS road and district layers, real destination routing, walking, running, moto taxi, car and minibus modes.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

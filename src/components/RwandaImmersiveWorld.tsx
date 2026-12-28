@@ -19,10 +19,10 @@ const VEHICLES: Partial<Record<TravelMode, { uri: string; scale: number }>> = {
   minibus: { uri: 'https://cdn.3dassets.dev/assets/32521/v1/model.glb', scale: 1 },
 };
 const MODES: Record<TravelMode, { label: string; speed: number; height: number; behind: number; route: string }> = {
-  walk: { label: 'Walk', speed: 1.55, height: 1.72, behind: 0, route: 'WALK' },
+  walk: { label: 'Walk', speed: 1.55, height: 1.72, behind: 0, route: 'WALKING' },
   run: { label: 'Run', speed: 4.4, height: 1.72, behind: 0, route: 'WALK' },
   moto: { label: 'Moto taxi', speed: 12.5, height: 5.4, behind: 8, route: 'TWO_WHEELER' },
-  car: { label: 'Car', speed: 18, height: 6.5, behind: 10, route: 'DRIVE' },
+  car: { label: 'Car', speed: 18, height: 6.5, behind: 10, route: 'DRIVING' },
   minibus: { label: 'Minibus', speed: 13, height: 7.4, behind: 12, route: 'DRIVE' },
 };
 const DESTINATIONS = [
@@ -93,7 +93,7 @@ function loadGoogleMaps(key: string): Promise<any> {
     const script = document.createElement('script');
     script.async = true;
     script.defer = true;
-    script.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(key) + '&libraries=places&v=weekly&callback=' + callback;
+    script.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(key) + '&libraries=places,routes&v=weekly&callback=' + callback;
     script.onerror = () => reject(new Error('Google Maps could not load. Check the existing key and enabled APIs.'));
     document.head.appendChild(script);
   });
@@ -109,26 +109,29 @@ async function geocode(query: string, key: string): Promise<GeoPoint> {
   return { lat: result.geometry.location.lat(), lng: result.geometry.location.lng() };
 }
 async function googleRoute(origin: GeoPoint, target: GeoPoint, mode: TravelMode, key: string) {
-  const response = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Goog-Api-Key': key,
-      'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline',
-    },
-    body: JSON.stringify({
-      origin: { location: { latLng: { latitude: origin.lat, longitude: origin.lng } } },
-      destination: { location: { latLng: { latitude: target.lat, longitude: target.lng } } },
-      travelMode: MODES[mode].route,
-      languageCode: 'en',
-      units: 'METRIC',
-    }),
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error?.message || 'Google Routes returned HTTP ' + response.status);
-  const route = data.routes?.[0];
-  if (!route?.polyline?.encodedPolyline) throw new Error('Google did not return a route.');
-  return { points: decodePolyline(route.polyline.encodedPolyline), distance: Number(route.distanceMeters || 0), duration: String(route.duration || '') };
+  const maps = await loadGoogleMaps(key);
+  const routesLibrary = await maps.importLibrary('routes');
+  const request: any = {
+    origin: { lat: origin.lat, lng: origin.lng },
+    destination: { lat: target.lat, lng: target.lng },
+    travelMode: MODES[mode].route,
+    fields: ['path', 'distanceMeters', 'durationMillis'],
+  };
+  if (mode === 'car' || mode === 'minibus' || mode === 'moto') {
+    request.routingPreference = 'TRAFFIC_AWARE';
+  }
+  const response = await routesLibrary.Route.computeRoutes(request);
+  const result = response.routes?.[0];
+  if (!result?.path?.length) throw new Error('Google Maps could not find a route for this journey.');
+  const points = result.path.map((point: any) => ({
+    lat: typeof point.lat === 'function' ? point.lat() : Number(point.lat),
+    lng: typeof point.lng === 'function' ? point.lng() : Number(point.lng),
+  }));
+  return {
+    points,
+    distance: Number(result.distanceMeters || 0),
+    duration: Math.max(1, Math.round(Number(result.durationMillis || 0) / 60000)) + ' min',
+  };
 }
 function distanceLabel(meters: number) {
   return meters >= 1000 ? (meters / 1000).toFixed(1) + ' km' : Math.round(meters) + ' m';
@@ -258,7 +261,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
         const C = await loadCesium();
         if (destroyed.current || !host.current) return;
         const v = new C.Viewer(host.current, {
-          animation: false, timeline: false, baseLayerPicker: false, geocoder: false,
+          animation: false, timeline: false, baseLayerPicker: false, baseLayer: false, geocoder: false,
           homeButton: false, sceneModePicker: false, navigationHelpButton: false,
           fullscreenButton: false, infoBox: false, selectionIndicator: false,
           scene3DOnly: true, requestRenderMode: false,
@@ -278,11 +281,11 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
           destination: C.Cartesian3.fromDegrees(29.8739, -1.9441, 1750),
           orientation: { heading: 0, pitch: -0.42, roll: 0 },
         });
-        playerModel.current = v.entities.add({
-          position: C.Cartesian3.fromDegrees(29.8739, -1.9441, 1500),
-          show: false,
-          model: { uri: VEHICLES.car?.uri, scale: 1, minimumPixelSize: 52, maximumScale: 80, runAnimations: true },
-        });
+        const initialVehicle = VEHICLES[player.current.mode];
+        playerModel.current = initialVehicle ? v.entities.add({
+          position: C.Cartesian3.fromDegrees(player.current.lng, player.current.lat, 0),
+          model: { uri: initialVehicle.uri, scale: initialVehicle.scale, minimumPixelSize: 52, maximumScale: 80, runAnimations: true },
+        }) : null;
 
         setStatus('Streaming official Rwanda administrative boundaries and roads...');
         void loadDistricts(v, C, controller.signal).catch((e) => console.warn('[Discover Rwanda] NISR boundaries:', e));
@@ -411,13 +414,16 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
     return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); };
   }, [open]);
 
-  useEffect(() => () => {
-    destroyed.current = true;
-    initAbort.current?.abort();
-    cancelAnimationFrame(frame.current);
-    roadAbort.current?.abort();
-    if (viewer.current && !viewer.current.isDestroyed?.()) viewer.current.destroy();
-    viewer.current = null;
+  useEffect(() => {
+    destroyed.current = false;
+    return () => {
+      destroyed.current = true;
+      initAbort.current?.abort();
+      cancelAnimationFrame(frame.current);
+      roadAbort.current?.abort();
+      if (viewer.current && !viewer.current.isDestroyed?.()) viewer.current.destroy();
+      viewer.current = null;
+    };
   }, []);
 
   const findRoute = async () => {
@@ -508,6 +514,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
           <button onClick={() => setShowDestinations((value) => !value)} className="mt-2 text-[10px] text-sky-300">Explore destinations across all provinces ▾</button>
           {showDestinations && <div className="mt-2 grid grid-cols-2 gap-1">{DESTINATIONS.map((place) => <button key={place} onClick={() => { setDestination(place); setShowDestinations(false); }} className="text-left rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1.5 text-[10px] text-slate-200">{place.replace(', Rwanda', '')}</button>)}</div>}
           {routeInfo && <div className="mt-2 rounded-lg bg-sky-400/10 border border-sky-300/20 px-2.5 py-2 text-[10px] text-sky-100">{routeInfo}</div>}
+          {(mode === 'walk' || mode === 'run' || mode === 'moto') && <div className="mt-2 text-[9px] leading-relaxed text-amber-200/80">Walking and two-wheeler routes can omit sidewalks or local restrictions. Follow road signs and local safety rules.</div>}
           {isFollowing ? <button onClick={() => { following.current = false; setIsFollowing(false); setStatus('Journey paused.'); }} className="mt-2 w-full rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-slate-950 flex items-center justify-center gap-2"><Pause className="w-3.5 h-3.5" /> Pause journey</button> : route.current.length > 1 ? <button onClick={() => { following.current = true; setIsFollowing(true); }} className="mt-2 w-full rounded-lg bg-emerald-400 px-3 py-2 text-xs font-bold text-slate-950 flex items-center justify-center gap-2"><Play className="w-3.5 h-3.5" /> Continue journey</button> : null}
         </div>
         {error && <div className="mt-3 rounded-lg border border-rose-300/25 bg-rose-400/10 px-3 py-2 text-[10px] leading-relaxed text-rose-100">{error}</div>}

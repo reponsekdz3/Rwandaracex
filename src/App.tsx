@@ -26,7 +26,7 @@ import { RwandaImmersiveWorld } from './components/RwandaImmersiveWorld';
 
 const INITIAL_HUD: HudSnapshot = {
   gameState: 'title',
-  playMode: 'race',
+  playMode: 'explore',
   controlMode: 'car',
   cameraMode: 'chase',
   trackId: 'kigali_sprint',
@@ -208,7 +208,7 @@ export default function App() {
     }
 
     if (params.get('autostart') === '1') {
-      const mode = params.get('mode') === 'explore' ? 'explore' : 'race';
+      const mode = params.get('mode') === 'race' ? 'race' : 'explore';
       if (mode === 'explore') engine.startExplore(validTrack ?? undefined);
       else engine.startRace(validTrack ?? undefined);
     }
@@ -331,7 +331,7 @@ export default function App() {
                   className="px-4 py-2 rounded-lg bg-[#0d1924]/85 border border-white/20 text-slate-100 text-xs font-semibold hover:bg-[#162838] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
                   <Wrench className="w-3.5 h-3.5 text-amber-400" />
-                  Garage
+                  Vehicles
                 </button>
               </div>
             </div>

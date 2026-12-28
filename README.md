@@ -38,7 +38,7 @@ Enable these APIs on the same Google Cloud project:
 3. Geocoding API
 4. Routes API
 
-Restrict the browser key by HTTP referrer and API. Keep the existing project's quota and billing limits; this code does not raise quotas or create a new Google Cloud project. Google 3D Tiles are requested only when the user opens the real-world explorer. Cesium's Google integration manages a 3D tiles session; Google documents that one root tileset request provides a session for at least three hours. Route/geocoding requests are made only when the user explicitly searches for a destination. Configure daily quotas and budget alerts in Google Cloud Console.
+Restrict the browser key by HTTP referrer and API. Keep the existing project's quota and billing limits; this code does not raise quotas or create a new Google Cloud project. Google 3D Tiles are requested only when the user opens the real-world explorer. Cesium's Google integration manages a 3D tiles session; Google documents that one root tileset request provides a session for at least three hours. Route/geocoding requests are made only when the user explicitly searches for a destination. Two-wheeler route requests are billed at a higher rate than standard route requests, so the game never requests them automatically. Configure daily quotas and budget alerts in Google Cloud Console.
 
 If Map Tiles API is not enabled for the existing key, the world remains usable with the public basemap and Rwanda GIS roads/boundaries. The UI reports the fallback rather than pretending photorealistic tiles loaded.
 
