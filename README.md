@@ -31,13 +31,13 @@ Discover Rwanda is a browser-based geographic exploration experience for Kigali 
 
 ## Streets, buildings, water and ambient world activity
 
-- **Street-level road geometry:** at close zoom, the scene requests OpenStreetMap highway ways for the current Rwanda viewport, including residential streets, tertiary roads, paths, footways and tracks where mapped. It streams a bounded viewport and refreshes as the player moves; it does not attempt to download every national street into the phone at once. OpenStreetMap is community-maintained, so completeness varies by location and its ODbL attribution/share-alike terms apply.
+- **Street-level road geometry and buildings:** at close zoom, the scene requests OpenStreetMap highway ways and mapped building polygons for the current Rwanda viewport, including residential streets, tertiary roads, paths, footways and tracks where mapped. It streams a bounded viewport and refreshes as the player moves; it does not attempt to download every national street or building into the phone at once. OpenStreetMap is community-maintained, so completeness varies by location and its ODbL attribution/share-alike terms apply.
 - **Kigali building footprints:** the World Bank SPARC pilot ArcGIS layer provides 656,853 AI-derived footprints across Gasabo, Kicukiro and Nyarugenge. The app requests footprints for a small visible Kigali extent and extrudes only records with an available estimated height/floor count. Missing heights remain unextruded rather than being presented as surveyed measurements.
-- **National building footprints outside Kigali:** the Rwanda Space Agency GeoHub `Building_Footprint` FeatureServer is queried by the player's close-up viewport across its published Rwanda extent. The app streams up to 1,500 footprint features per small viewport and extrudes only when a positive height attribute is actually present. This adds mapped building outlines in provinces; it does not make every footprint a photogrammetric 3D model or guarantee a complete/current census of every house.
+- **Mapped buildings outside Kigali:** close-up viewports request actual OpenStreetMap `building=*` closed-way geometries alongside roads and water from Overpass. Footprints render as real mapped polygons; only explicit `height` or `building:levels` tags produce extrusion. Untagged heights remain flat instead of inventing a building height. OSM coverage varies substantially between towns and rural villages, so this is not a complete national building census. The Rwanda Space Agency `Building_Footprint` layer was inspected and is point geometry, not building polygons, so it is deliberately not used as a house-footprint source.
 - **Water:** mapped OSM water polygons and river/stream ways are rendered as water geometry. Cesium's animated Water material is used when available, with a translucent mapped-water fallback.
 - **Ambient movement:** generic animated 3D pedestrian and vehicle actors move along mapped OSM paths/roads inside the loaded viewport. These are simulated ambient agents, not tracked real people, live traffic feeds, or representations of identifiable residents.
 - **Rain / wet-road response:** current precipitation changes the appearance of the streamed road overlay with a brighter, broader specular-style sheen. This is a real-time visual approximation; it is not a physically based reflection of every Google 3D building or a puddle simulation. Google Photorealistic 3D Tiles own their surface materials and are not modified by this overlay.
-- **Coverage honesty:** outside Kigali, detailed building geometry appears only where Google's photorealistic tiles or other published building datasets provide it. Do not infer a building exists from a procedural placeholder. National street coverage depends on OpenStreetMap and official road layers, and unmapped footpaths/private roads may be absent.
+- **Coverage honesty:** detailed photographic building surfaces appear only where Google's photorealistic tiles cover the location. Outside Kigali, OSM building outlines appear only where contributors mapped building polygons. Do not infer a building exists from a procedural placeholder. National street coverage depends on OpenStreetMap and official road layers, and unmapped footpaths/private roads may be absent.
 
 ### Additional source attribution
 
@@ -86,7 +86,8 @@ Photorealistic 3D building/surface coverage is not the same as 3D terrain covera
 
 - CesiumJS is loaded on demand when the immersive world is opened.
 - Google 3D tiles stream by camera visibility rather than downloading all of Rwanda.
-- The world renderer caps resolution scale on mobile.
+- The world renderer caps resolution scale on mobile and observes container resizing, including orientation changes.
+- The immersive explorer uses a collapsible mobile control panel, touch movement controls and safe-area-aware bottom controls.
 - Rwanda roads are fetched by visible geographic extent; no country-wide bulk download is performed.
 - Vehicle GLB assets are loaded only when a corresponding vehicle mode is selected.
 - Test on physical Android devices; performance depends on GPU, memory, browser, thermal state, network and tile coverage.
