@@ -18,6 +18,24 @@ const VEHICLES: Partial<Record<TravelMode, { uri: string; scale: number }>> = {
   car: { uri: 'https://cdn.3dassets.dev/assets/32518/v1/model.glb', scale: 1 },
   minibus: { uri: 'https://cdn.3dassets.dev/assets/32521/v1/model.glb', scale: 1 },
 };
+
+const ADMIN_LAYERS = {
+  province: { label: 'Provinces', url: 'https://portal.space.gov.rw/server/rest/services/Hosted/Topographic_Basemap/MapServer/17', color: '#f59e0b', count: 20 },
+  sector: { label: 'Sectors', url: 'https://gis-server.statistics.gov.rw/server/rest/services/Hosted/Sector_Boundary__Open_Data_/FeatureServer/1', color: '#38bdf8', count: 180 },
+  cell: { label: 'Cells', url: 'https://gis-server.statistics.gov.rw/server/rest/services/Hosted/Cell_Boundary_2022__Open_Data_/FeatureServer/2', color: '#a78bfa', count: 220 },
+  village: { label: 'Villages', url: 'https://gh.space.gov.rw/server/rest/services/Admin_Boundaries/MapServer/4', color: '#34d399', count: 350 },
+} as const;
+type AdminLayerKey = keyof typeof ADMIN_LAYERS;
+type RwandaWeather = { temperature: number; apparent: number; humidity: number; precipitation: number; rain: number; cloud: number; wind: number; code: number; time: string };
+function weatherLabel(code: number, rain: number, cloud: number) {
+  if (rain > 0.2 || code >= 51 && code <= 82) return 'Rain / showers';
+  if (code >= 95) return 'Thunderstorm';
+  if (code >= 45 && code <= 48) return 'Fog / mist';
+  if (cloud > 75) return 'Overcast';
+  if (cloud > 25) return 'Partly cloudy';
+  return 'Sunny / clear';
+}
+
 const MODES: Record<TravelMode, { label: string; speed: number; height: number; behind: number; route: string }> = {
   walk: { label: 'Walk', speed: 1.55, height: 1.72, behind: 0, route: 'WALKING' },
   run: { label: 'Run', speed: 4.4, height: 1.72, behind: 0, route: 'WALK' },
@@ -149,6 +167,10 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
   const routeEntity = useRef<any>(null);
   const roadSource = useRef<any>(null);
   const districtSource = useRef<any>(null);
+  const adminSources = useRef<Partial<Record<AdminLayerKey, any>>>({});
+  const adminExtents = useRef<Partial<Record<AdminLayerKey, string>>>({});
+  const weatherRef = useRef<RwandaWeather | null>(null);
+  const lastWeatherSync = useRef(0);
   const frame = useRef(0);
   const previousFrame = useRef(0);
   const lastRoadSync = useRef(0);
@@ -166,6 +188,9 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
   const [isFollowing, setIsFollowing] = useState(false);
   const [showDestinations, setShowDestinations] = useState(false);
   const [coordinates, setCoordinates] = useState('Kigali · Rwanda');
+  const [weatherReport, setWeatherReport] = useState<RwandaWeather | null>(null);
+  const [weatherError, setWeatherError] = useState<string | null>(null);
+  const [adminVisible, setAdminVisible] = useState<Record<AdminLayerKey, boolean>>({ province: true, sector: true, cell: false, village: false });
 
   const setControl = (key: string, active: boolean) => {
     if (active) keys.current.add(key); else keys.current.delete(key);
@@ -207,6 +232,76 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
     });
     districtSource.current = source;
     await v.dataSources.add(source);
+  };
+
+
+  const loadAdminLayer = async (v: any, C: any, key: AdminLayerKey, signal: AbortSignal) => {
+    const rect = v.camera.computeViewRectangle(C.Ellipsoid.WGS84);
+    if (!rect) return;
+    const west = C.Math.toDegrees(rect.west), south = C.Math.toDegrees(rect.south);
+    const east = C.Math.toDegrees(rect.east), north = C.Math.toDegrees(rect.north);
+    if (east - west > 2.8 || north - south > 2.8) return;
+    const extent = [west, south, east, north].map((n) => n.toFixed(3)).join(',');
+    if (adminExtents.current[key] === extent) return;
+    const layer = ADMIN_LAYERS[key];
+    const params = new URLSearchParams({
+      where: '1=1', outFields: '*', returnGeometry: 'true', outSR: '4326',
+      inSR: '4326', geometry: extent, geometryType: 'esriGeometryEnvelope',
+      spatialRel: 'esriSpatialRelIntersects', resultRecordCount: String(layer.count), f: 'geojson',
+    });
+    const response = await fetch(layer.url + '/query?' + params.toString(), { signal });
+    if (!response.ok) throw new Error(layer.label + ' service returned ' + response.status);
+    const data = await response.json();
+    if (data.error || !Array.isArray(data.features)) throw new Error(data.error?.message || layer.label + ' data unavailable.');
+    const source = await C.GeoJsonDataSource.load(data, {
+      clampToGround: true, stroke: C.Color.fromCssColorString(layer.color), strokeWidth: key === 'village' ? 0.65 : 1.1,
+      fill: C.Color.TRANSPARENT,
+    });
+    if (signal.aborted) return;
+    source.entities.values.forEach((entity: any) => {
+      if (entity.polygon) {
+        entity.polygon.material = C.Color.TRANSPARENT;
+        entity.polygon.outline = true;
+        entity.polygon.outlineColor = C.Color.fromCssColorString(layer.color).withAlpha(key === 'village' ? 0.28 : 0.58);
+      }
+      entity.name = entity.properties?.village?.getValue?.() || entity.properties?.cell?.getValue?.() ||
+        entity.properties?.sector?.getValue?.() || entity.properties?.district?.getValue?.() || entity.name;
+    });
+    if (adminSources.current[key]) v.dataSources.remove(adminSources.current[key], true);
+    adminSources.current[key] = source;
+    adminExtents.current[key] = extent;
+    await v.dataSources.add(source);
+  };
+
+  const fetchLocalWeather = async (lat: number, lng: number, signal?: AbortSignal) => {
+    const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + lat.toFixed(4) +
+      '&longitude=' + lng.toFixed(4) +
+      '&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,showers,snowfall,weather_code,cloud_cover,wind_speed_10m' +
+      '&timezone=Africa%2FKigali';
+    const response = await fetch(url, { signal });
+    if (!response.ok) throw new Error('Live Rwanda weather service returned ' + response.status);
+    const data = await response.json();
+    const c = data.current;
+    if (!c) throw new Error('Live weather is not available for this location.');
+    const next: RwandaWeather = {
+      temperature: Number(c.temperature_2m), apparent: Number(c.apparent_temperature),
+      humidity: Number(c.relative_humidity_2m), precipitation: Number(c.precipitation),
+      rain: Number(c.rain || 0) + Number(c.showers || 0), cloud: Number(c.cloud_cover),
+      wind: Number(c.wind_speed_10m), code: Number(c.weather_code), time: String(c.time || ''),
+    };
+    weatherRef.current = next;
+    setWeatherReport(next);
+    setWeatherError(null);
+    const C = window.Cesium, v = viewer.current;
+    if (C && v) {
+      v.scene.fog.enabled = true;
+      v.scene.fog.density = Math.min(0.00016, 0.000012 + next.humidity * 0.0000008 + next.cloud * 0.00000012);
+      v.scene.fog.minimumBrightness = 0.08;
+      v.scene.globe.showGroundAtmosphere = true;
+      v.scene.globe.atmosphereLightIntensity = 8;
+      v.scene.requestRender();
+    }
+    return next;
   };
 
   const loadRoads = async (v: any, C: any, signal: AbortSignal) => {
@@ -271,6 +366,17 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
         viewer.current = v;
         v.resolutionScale = window.innerWidth < 768 ? 0.82 : Math.min(1.15, window.devicePixelRatio || 1);
         v.scene.globe.depthTestAgainstTerrain = true;
+        v.scene.globe.enableLighting = true;
+        v.scene.globe.showGroundAtmosphere = true;
+        v.clock.currentTime = C.JulianDate.now();
+        v.clock.shouldAnimate = true;
+        v.clock.multiplier = 60;
+        try {
+          if (C.ArcGISTiledElevationTerrainProvider?.fromUrl) {
+            const terrain = await C.ArcGISTiledElevationTerrainProvider.fromUrl('https://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer');
+            if (!destroyed.current) v.terrainProvider = terrain;
+          }
+        } catch (terrainError) { console.warn('[Discover Rwanda] elevation terrain fallback:', terrainError); }
         v.scene.screenSpaceCameraController.minimumZoomDistance = 2;
         v.scene.screenSpaceCameraController.maximumZoomDistance = 25000000;
         const osm = v.imageryLayers.addImageryProvider(new C.UrlTemplateImageryProvider({
@@ -290,6 +396,10 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
         setStatus('Streaming official Rwanda administrative boundaries and roads...');
         void loadDistricts(v, C, controller.signal).catch((e) => console.warn('[Discover Rwanda] NISR boundaries:', e));
         void loadRoads(v, C, controller.signal).catch((e) => console.warn('[Discover Rwanda] Rwanda road network:', e));
+        (Object.keys(ADMIN_LAYERS) as AdminLayerKey[]).filter((key) => adminVisible[key]).forEach((key) => {
+          void loadAdminLayer(v, C, key, controller.signal).catch((e) => console.warn('[Discover Rwanda] ' + key + ' boundaries:', e));
+        });
+        void fetchLocalWeather(player.current.lat, player.current.lng, controller.signal).catch((e) => setWeatherError(e instanceof Error ? e.message : 'Weather unavailable.'));
 
         if (MAPS_KEY) {
           try {
@@ -373,6 +483,10 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
             destination: C.Cartesian3.fromDegrees(camLng, camLat, ground + MODES[p.mode].height),
             orientation: { heading: p.heading, pitch: p.mode === 'walk' || p.mode === 'run' ? -0.025 : -0.16, roll: 0 },
           });
+          if (now - lastWeatherSync.current > 900000) {
+            lastWeatherSync.current = now;
+            void fetchLocalWeather(p.lat, p.lng).catch((e) => setWeatherError(e instanceof Error ? e.message : 'Weather unavailable.'));
+          }
           if (now - lastRoadSync.current > 7000) {
             lastRoadSync.current = now;
             const rect = v.camera.computeViewRectangle(C.Ellipsoid.WGS84);
@@ -385,6 +499,11 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
                   if (e.name !== 'AbortError') console.warn('[Discover Rwanda] road viewport:', e);
                 });
               }
+              (Object.keys(ADMIN_LAYERS) as AdminLayerKey[]).filter((key) => adminVisible[key]).forEach((key) => {
+                void loadAdminLayer(v, C, key, roadAbort.current?.signal || new AbortController().signal).catch((e) => {
+                  if (e.name !== 'AbortError') console.warn('[Discover Rwanda] ' + key + ' viewport:', e);
+                });
+              });
             }
           }
           frame.current = requestAnimationFrame(tick);
@@ -396,6 +515,20 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
     };
     void initialize();
   }, [open]);
+
+  useEffect(() => {
+    const v = viewer.current, C = window.Cesium;
+    if (!open || !v || !C) return;
+    (Object.keys(ADMIN_LAYERS) as AdminLayerKey[]).forEach((key) => {
+      if (adminVisible[key] && !adminSources.current[key]) {
+        void loadAdminLayer(v, C, key, new AbortController().signal).catch((e) => console.warn('[Discover Rwanda] ' + key + ' layer:', e));
+      } else if (!adminVisible[key] && adminSources.current[key]) {
+        v.dataSources.remove(adminSources.current[key], true);
+        delete adminSources.current[key];
+        delete adminExtents.current[key];
+      }
+    });
+  }, [adminVisible, open]);
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
@@ -460,6 +593,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
       player.current.lat = position.coords.latitude;
       player.current.lng = position.coords.longitude;
       setCoordinates(position.coords.latitude.toFixed(5) + ', ' + position.coords.longitude.toFixed(5));
+      void fetchLocalWeather(position.coords.latitude, position.coords.longitude).catch((e) => setWeatherError(e instanceof Error ? e.message : 'Weather unavailable.'));
       const C = window.Cesium, v = viewer.current;
       if (C && v) v.camera.flyTo({
         destination: C.Cartesian3.fromDegrees(position.coords.longitude, position.coords.latitude, 190),
@@ -473,6 +607,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
     player.current = { lat: -1.9441, lng: 29.8739, heading: 0, mode: 'walk' };
     setMode('walk'); route.current = []; routeIndex.current = 0; following.current = false; setIsFollowing(false);
     setRouteInfo(null); setCoordinates('Kigali · Rwanda');
+    void fetchLocalWeather(-1.9441, 29.8739).catch((e) => setWeatherError(e instanceof Error ? e.message : 'Weather unavailable.'));
     if (routeEntity.current && viewer.current) viewer.current.entities.remove(routeEntity.current);
     routeEntity.current = null; setStatus('Returned to Kigali City.');
   };
@@ -504,6 +639,32 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
               {MODES[item].label}
             </button>
           ))}
+        </div>
+
+        <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.045] p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-300">Live Rwanda weather</div>
+            <span className="text-[9px] text-emerald-300">Open-Meteo · live conditions</span>
+          </div>
+          {weatherReport ? <>
+            <div className="mt-1 flex items-end justify-between">
+              <div className="text-2xl font-bold tracking-tight">{Math.round(weatherReport.temperature)}°C</div>
+              <div className="text-right text-[10px] text-slate-300">{weatherLabel(weatherReport.code, weatherReport.rain, weatherReport.cloud)}<br/>Feels like {Math.round(weatherReport.apparent)}°C</div>
+            </div>
+            <div className="mt-2 grid grid-cols-3 gap-1 text-[9px] text-slate-300">
+              <div className="rounded-md bg-black/20 p-1.5">Humidity<br/><b className="text-white">{weatherReport.humidity}%</b></div>
+              <div className="rounded-md bg-black/20 p-1.5">Rain<br/><b className="text-white">{weatherReport.precipitation.toFixed(1)} mm</b></div>
+              <div className="rounded-md bg-black/20 p-1.5">Wind<br/><b className="text-white">{Math.round(weatherReport.wind)} km/h</b></div>
+            </div>
+            <div className="mt-1 text-[8px] text-slate-500">Updated {weatherReport.time.replace('T', ' ')} · local grid estimate</div>
+          </> : <div className="mt-2 text-[10px] text-slate-400">{weatherError || 'Fetching current weather for your location...'}</div>}
+        </div>
+        <div className="mt-3 border-t border-white/10 pt-3">
+          <div className="mb-2 flex items-center justify-between"><div className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-300">Official admin boundaries</div><span className="text-[9px] text-slate-500">Rwanda-wide · viewport streamed</span></div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {(Object.keys(ADMIN_LAYERS) as AdminLayerKey[]).map((key) => <button key={key} onClick={() => setAdminVisible((old) => ({ ...old, [key]: !old[key] }))} className={'rounded-lg border px-2 py-1.5 text-[10px] font-semibold ' + (adminVisible[key] ? 'border-emerald-300/40 bg-emerald-400/10 text-emerald-100' : 'border-white/10 bg-white/[0.03] text-slate-400')}>{adminVisible[key] ? '✓ ' : ''}{ADMIN_LAYERS[key].label}</button>)}
+          </div>
+          <div className="mt-1.5 text-[8px] leading-relaxed text-slate-500">Village polygons are loaded only when zoomed in, keeping mobile rendering responsive. Official counts: 5 provinces · 30 districts · 416 sectors · 2,148 cells · 14,823 villages.</div>
         </div>
         <div className="mt-3 border-t border-white/10 pt-3">
           <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-300 mb-2">Find a real destination</div>
