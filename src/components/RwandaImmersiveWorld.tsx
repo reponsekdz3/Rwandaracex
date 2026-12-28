@@ -118,10 +118,15 @@ function loadGoogleMaps(key: string): Promise<any> {
 }
 async function geocode(query: string, key: string): Promise<GeoPoint> {
   const maps = await loadGoogleMaps(key);
-  const response = await new maps.Geocoder().geocode({
-    address: query.includes('Rwanda') ? query : query + ', Rwanda',
-    componentRestrictions: { country: 'RW' },
-  });
+  let response: any = { results: [] };
+  try {
+    response = await new maps.Geocoder().geocode({
+      address: query.includes('Rwanda') ? query : query + ', Rwanda',
+      componentRestrictions: { country: 'RW' },
+    });
+  } catch {
+    // ZERO_RESULTS should still fall through to the official Rwanda gazetteer.
+  }
   const result = response.results?.[0];
   if (result) return { lat: result.geometry.location.lat(), lng: result.geometry.location.lng() };
 
