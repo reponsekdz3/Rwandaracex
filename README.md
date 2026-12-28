@@ -11,6 +11,24 @@ Discover Rwanda is a browser-based geographic exploration experience for Kigali 
 - **Google Geocoding and Routes API** resolve user-entered destinations and calculate real driving, walking and two-wheeler journeys. Rwanda is listed by Google as supported for two-wheeled vehicle routes.
 - **OpenStreetMap** is used as a visible fallback basemap only when Google Photorealistic 3D Tiles cannot be initialized. OSM attribution is displayed when that fallback is used.
 
+## Rwanda-wide administrative discovery, weather and terrain
+
+- The map now has switchable **province, sector, cell and village boundary overlays**. These are requested by the current camera extent, not downloaded as a huge national GeoJSON file. Village boundaries are loaded only when the user enables that layer and zooms into a useful scale.
+- The official Rwanda GeoHub village layer documents **14,823 villages**, each joined to its cell, sector, district and province. The official NISR open-data services document **2,148 cells** and **416 sectors**. The application can search a local administrative name through Google's Rwanda-restricted geocoder and then fall back to the official village gazetteer when Google has no match.
+- Weather is requested for the player's current coordinates from Open-Meteo (temperature, feels-like temperature, humidity, precipitation, rain/showers, cloud cover, wind and WMO weather code). It refreshes periodically and after the player changes location. Humidity influences Cesium atmospheric fog; reported precipitation drives a lightweight rain overlay. Weather values are forecast-model grid estimates, not street-level weather-station measurements.
+- The globe uses Cesium's ArcGIS World Elevation 3D terrain provider as its terrain fallback, with real globe lighting and time progression. Rwanda's separate **10 m National Land Authority DEM** is a documented source for a future locally tiled terrain package; the raw GeoTIFF is not silently represented as already converted into a Cesium terrain service. Google Photorealistic 3D Tiles remain the preferred detailed building/surface layer where coverage exists.
+- These data services are streamed as geographic overlays; they do not imply that every village has surveyed footpaths, road centerlines, 3D buildings or street-level imagery.
+
+### Geographic data sources and attribution
+
+- Rwanda Space Agency GeoHub village boundaries (14,823 Umudugudu polygons): https://gh.space.gov.rw/server/rest/services/Admin_Boundaries/MapServer/4 — metadata lists non-commercial use and attribution requirements. Obtain written permission before using this village layer in a commercial release or redistributing its data.
+- NISR cell boundaries (2022 open data): https://gis-server.statistics.gov.rw/server/rest/services/Hosted/Cell_Boundary_2022__Open_Data_/FeatureServer/2
+- NISR sector boundaries: https://gis-server.statistics.gov.rw/server/rest/services/Hosted/Sector_Boundary__Open_Data_/FeatureServer/1
+- Rwanda Space Agency topographic basemap and province boundaries: https://portal.space.gov.rw/server/rest/services/Hosted/Topographic_Basemap/MapServer
+- ArcGIS World Elevation 3D terrain service: https://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer
+- Rwanda 10 m DEM (NLA / WASAC; CC BY 4.0): https://wasac-data.water-gis.com/dem/Rwanda_DEM-10m-ARD.cog.tif
+- Open-Meteo current weather API: https://open-meteo.com/
+
 ## Explore modes
 
 - First-person walking and running.
