@@ -2,8 +2,21 @@ export type GameState = 'title' | 'playing' | 'paused' | 'gameover';
 export type PlayMode = 'race' | 'explore';
 export type ControlMode = 'car' | 'foot';
 export type CameraMode = 'chase' | 'bumper' | 'orbit';
-export type TimeOfDay = 'golden' | 'midday' | 'dusk' | 'night';
-export type WeatherMode = 'clear' | 'mist' | 'rain';
+export type TimeOfDay = 'dawn' | 'midday' | 'golden' | 'dusk' | 'night';
+export type WeatherMode = 'clear' | 'mist' | 'rain' | 'storm';
+
+export interface ElevationGrid {
+  trackId: TrackId;
+  cols: number;
+  rows: number;
+  minElevM: number;
+  maxElevM: number;
+  centerElevM: number;
+  /** Row-major normalized elevations (meters relative to centerElevM) */
+  samplesM: number[];
+  source: 'google_elevation';
+  fetchedAt: number;
+}
 
 export type TrackId =
   | 'kigali_sprint'
@@ -160,6 +173,10 @@ export interface PlayerFootState {
   jumpBufferTimer: number;
   walkDistance: number;
   sprinting: boolean;
+  climbing: boolean;
+  stamina: number; // 0..100
+  slopeAngle: number; // radians (+ uphill, - downhill)
+  leanAngle: number; // visual forward/back torso lean
   scaleY: number;
   scaleXZ: number;
 }
@@ -222,6 +239,8 @@ export interface HudSnapshot {
   cameraMode: CameraMode;
   trackId: TrackId;
   timeOfDay: TimeOfDay;
+  timeHours: number; // 0..24 continuous solar clock
+  autoCycle: boolean;
   weather: WeatherMode;
   speedKmh: number;
   gear: number;
@@ -245,6 +264,12 @@ export interface HudSnapshot {
   totalLandmarks: number;
   toast: string | null;
   creditsRwf: number;
+  elevationM: number;
+  elevationSynced: boolean;
+  staminaPct: number;
+  climbing: boolean;
+  slopePct: number;
+  headingDeg: number;
   result: {
     won: boolean;
     position: number;

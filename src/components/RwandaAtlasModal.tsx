@@ -9,15 +9,71 @@ import {
   useMap,
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
-import { Compass, Navigation, Play, X } from 'lucide-react';
+import { Compass, Layers, MapPin, Navigation, Play, X } from 'lucide-react';
 import { TRACKS } from '../game/data';
-import { TrackDef, TrackId } from '../game/types';
+import { ElevationGrid, TrackDef, TrackId } from '../game/types';
 
 interface RwandaAtlasModalProps {
   open: boolean;
   currentTrackId: TrackId;
   onClose: () => void;
   onSelectTrack: (trackId: TrackId, mode: 'race' | 'explore') => void;
+  onElevationSynced?: (grid: ElevationGrid) => void;
+}
+
+interface NearbyLandmarkItem {
+  name: string;
+  category: string;
+}
+
+const ELEV_CACHE_PREFIX = 'rwanda_racing_x_elev_';
+const LANDMARK_CACHE_PREFIX = 'rwanda_racing_x_landmarks_';
+
+export function loadCachedElevationGrid(trackId: TrackId): ElevationGrid | null {
+  try {
+    const raw = window.localStorage.getItem(`${ELEV_CACHE_PREFIX}${trackId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ElevationGrid;
+    if (
+      parsed &&
+      parsed.source === 'google_elevation' &&
+      parsed.trackId === trackId &&
+      Array.isArray(parsed.samplesM) &&
+      parsed.samplesM.length === parsed.cols * parsed.rows
+    ) {
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function saveCachedElevationGrid(grid: ElevationGrid): void {
+  try {
+    window.localStorage.setItem(`${ELEV_CACHE_PREFIX}${grid.trackId}`, JSON.stringify(grid));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadCachedLandmarks(trackId: TrackId): NearbyLandmarkItem[] {
+  try {
+    const raw = window.localStorage.getItem(`${LANDMARK_CACHE_PREFIX}${trackId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as NearbyLandmarkItem[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCachedLandmarks(trackId: TrackId, items: NearbyLandmarkItem[]): void {
+  try {
+    window.localStorage.setItem(`${LANDMARK_CACHE_PREFIX}${trackId}`, JSON.stringify(items));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 interface ResolvedLocation {
@@ -114,24 +170,40 @@ function RwandaMapContent({
   onSelectTrackId,
   onLaunch,
   onRouteUpdate,
+  syncRequestNonce,
+  onSyncStateChange,
+  onElevationSynced,
+  onLandmarksLoaded,
 }: {
   selectedTrack: TrackDef;
   onSelectTrackId: (id: TrackId) => void;
   onLaunch: (trackId: TrackId, mode: 'race' | 'explore') => void;
   onRouteUpdate: (summary: RouteSummary | null, err: string | null) => void;
+  syncRequestNonce: number;
+  onSyncStateChange: (state: { loading: boolean; message: string | null; grid: ElevationGrid | null }) => void;
+  onElevationSynced?: (grid: ElevationGrid) => void;
+  onLandmarksLoaded: (trackId: TrackId, items: NearbyLandmarkItem[]) => void;
 }) {
   const map = useMap();
   const placesLib = useMapsLibrary('places');
   const routesLib = useMapsLibrary('routes');
+  const elevationLib = useMapsLibrary('elevation');
 
   const [resolved, setResolved] = useState<Record<string, ResolvedLocation>>({});
   const fetchedPlacesRef = useRef(false);
   const polylinesRef = useRef<PolylineHandle[]>([]);
   const lastRouteKeyRef = useRef<string | null>(null);
+  const lastSyncNonceRef = useRef(0);
   const onRouteUpdateRef = useRef(onRouteUpdate);
+  const onSyncStateChangeRef = useRef(onSyncStateChange);
+  const onElevationSyncedRef = useRef(onElevationSynced);
+  const onLandmarksLoadedRef = useRef(onLandmarksLoaded);
 
   useEffect(() => {
     onRouteUpdateRef.current = onRouteUpdate;
+    onSyncStateChangeRef.current = onSyncStateChange;
+    onElevationSyncedRef.current = onElevationSynced;
+    onLandmarksLoadedRef.current = onLandmarksLoaded;
   });
 
   // Resolve real Rwanda place coordinates via Places API (New) once per mount
@@ -249,6 +321,154 @@ function RwandaMapContent({
     };
   }, [map, routesLib, originKey, destKey, selectedTrack.id]);
 
+  // On-demand Google Elevation API 10x10 grid + real nearby landmarks sync
+  useEffect(() => {
+    if (syncRequestNonce === 0 || syncRequestNonce === lastSyncNonceRef.current) return;
+    lastSyncNonceRef.current = syncRequestNonce;
+
+    const targetLoc = resolved[selectedTrack.id];
+    if (!targetLoc) {
+      onSyncStateChangeRef.current({
+        loading: false,
+        message: 'Waiting for destination coordinates from Google Maps...',
+        grid: loadCachedElevationGrid(selectedTrack.id),
+      });
+      return;
+    }
+
+    const cachedGrid = loadCachedElevationGrid(selectedTrack.id);
+    const cachedLandmarks = loadCachedLandmarks(selectedTrack.id);
+    if (cachedGrid) {
+      onElevationSyncedRef.current?.(cachedGrid);
+      if (cachedLandmarks.length > 0) {
+        onLandmarksLoadedRef.current(selectedTrack.id, cachedLandmarks);
+      }
+      onSyncStateChangeRef.current({
+        loading: false,
+        message: `Synced ${Math.round(cachedGrid.minElevM).toLocaleString()}–${Math.round(cachedGrid.maxElevM).toLocaleString()} m ASL (cached)`,
+        grid: cachedGrid,
+      });
+      return;
+    }
+
+    let cancelled = false;
+    onSyncStateChangeRef.current({ loading: true, message: 'Fetching terrain elevations & landmarks...', grid: null });
+
+    const runSync = async () => {
+      let syncedGrid: ElevationGrid | null = null;
+      let elevError: string | null = null;
+
+      if (elevationLib?.ElevationService) {
+        try {
+          const cols = 10;
+          const rows = 10;
+          const spanDeg = selectedTrack.biome === 'volcano' ? 0.08 : 0.06;
+          const locations: LatLngLiteral[] = [];
+          for (let r = 0; r < rows; r++) {
+            const lat = targetLoc.lat + ((r / (rows - 1)) - 0.5) * spanDeg;
+            for (let c = 0; c < cols; c++) {
+              const lng = targetLoc.lng + ((c / (cols - 1)) - 0.5) * spanDeg;
+              locations.push({ lat, lng });
+            }
+          }
+          const service = new elevationLib.ElevationService();
+          const response = await service.getElevationForLocations({ locations });
+          const results = response?.results ?? [];
+          if (results.length === cols * rows) {
+            const rawElevs = results.map((res: { elevation: number }) => res.elevation);
+            let minElevM = Infinity;
+            let maxElevM = -Infinity;
+            for (const e of rawElevs) {
+              if (e < minElevM) minElevM = e;
+              if (e > maxElevM) maxElevM = e;
+            }
+            const centerIdx = Math.floor(rows / 2) * cols + Math.floor(cols / 2);
+            const centerElevM = rawElevs[centerIdx] ?? (minElevM + maxElevM) * 0.5;
+            const samplesM = rawElevs.map((e: number) => e - centerElevM);
+            syncedGrid = {
+              trackId: selectedTrack.id,
+              cols,
+              rows,
+              minElevM,
+              maxElevM,
+              centerElevM,
+              samplesM,
+              source: 'google_elevation',
+              fetchedAt: Date.now(),
+            };
+            saveCachedElevationGrid(syncedGrid);
+            if (!cancelled) {
+              onElevationSyncedRef.current?.(syncedGrid);
+            }
+          } else {
+            elevError = 'Incomplete elevation grid returned.';
+          }
+        } catch (err: unknown) {
+          const msg = String(err);
+          if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('OVER_QUERY_LIMIT') || msg.includes('429')) {
+            window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+            elevError = 'Elevation quota reached; using sculpted terrain.';
+          } else {
+            elevError = 'Elevation API unavailable on this key; using sculpted terrain.';
+          }
+        }
+      } else {
+        elevError = 'Elevation service unavailable; using sculpted terrain.';
+      }
+
+      if (placesLib?.Place?.searchNearby) {
+        try {
+          const { places } = await placesLib.Place.searchNearby({
+            locationRestriction: {
+              center: { lat: targetLoc.lat, lng: targetLoc.lng },
+              radius: 4000,
+            },
+            fields: ['displayName', 'primaryTypeDisplayName'],
+            maxResultCount: 6,
+          });
+          if (!cancelled && Array.isArray(places)) {
+            const items: NearbyLandmarkItem[] = places
+              .map((p: { displayName?: string; primaryTypeDisplayName?: string }) => ({
+                name: p.displayName ?? '',
+                category: p.primaryTypeDisplayName ?? 'Landmark',
+              }))
+              .filter((item) => item.name.length > 0);
+            if (items.length > 0) {
+              saveCachedLandmarks(selectedTrack.id, items);
+              onLandmarksLoadedRef.current(selectedTrack.id, items);
+            }
+          }
+        } catch (err: unknown) {
+          const msg = String(err);
+          if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('OVER_QUERY_LIMIT') || msg.includes('429')) {
+            window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+          }
+        }
+      }
+
+      if (!cancelled) {
+        if (syncedGrid) {
+          onSyncStateChangeRef.current({
+            loading: false,
+            message: `Synced ${Math.round(syncedGrid.minElevM).toLocaleString()}–${Math.round(syncedGrid.maxElevM).toLocaleString()} m ASL`,
+            grid: syncedGrid,
+          });
+        } else {
+          onSyncStateChangeRef.current({
+            loading: false,
+            message: elevError,
+            grid: null,
+          });
+        }
+      }
+    };
+
+    runSync();
+    return () => {
+      cancelled = true;
+    };
+  }, [syncRequestNonce, elevationLib, placesLib, resolved, selectedTrack.id, selectedTrack.biome]);
+
   useEffect(() => {
     return () => {
       polylinesRef.current.forEach((p) => p.setMap(null));
@@ -281,17 +501,39 @@ export function RwandaAtlasModal({
   currentTrackId,
   onClose,
   onSelectTrack,
+  onElevationSynced,
 }: RwandaAtlasModalProps) {
   const [selectedId, setSelectedId] = useState<TrackId>(currentTrackId);
   const [routeSummary, setRouteSummary] = useState<RouteSummary | null>(null);
   const [routeError, setRouteError] = useState<string | null>(null);
   const [mapTypeId, setMapTypeId] = useState<'hybrid' | 'roadmap' | 'terrain'>('hybrid');
+  const [syncRequestNonce, setSyncRequestNonce] = useState(0);
+  const [syncLoading, setSyncLoading] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [syncedGrid, setSyncedGrid] = useState<ElevationGrid | null>(null);
+  const [landmarksByTrack, setLandmarksByTrack] = useState<Partial<Record<TrackId, NearbyLandmarkItem[]>>>({});
 
   useEffect(() => {
     if (open) setSelectedId(currentTrackId);
   }, [open, currentTrackId]);
 
+  useEffect(() => {
+    const cached = loadCachedElevationGrid(selectedId);
+    setSyncedGrid(cached);
+    setSyncMessage(
+      cached
+        ? `Synced ${Math.round(cached.minElevM).toLocaleString()}–${Math.round(cached.maxElevM).toLocaleString()} m ASL (cached)`
+        : null
+    );
+    const cachedLm = loadCachedLandmarks(selectedId);
+    if (cachedLm.length > 0) {
+      setLandmarksByTrack((prev) => ({ ...prev, [selectedId]: cachedLm }));
+    }
+  }, [selectedId]);
+
   if (!open) return null;
+
+  const activeLandmarks = landmarksByTrack[selectedId] ?? [];
 
   const selectedTrack = TRACKS.find((t) => t.id === selectedId) ?? TRACKS[0];
 
@@ -369,9 +611,30 @@ export function RwandaAtlasModal({
                     {track.region} · {track.difficulty}
                   </div>
                   {active && (
-                    <p className="text-xs text-slate-300 mt-2 leading-relaxed">
-                      {track.description}
-                    </p>
+                    <div className="mt-2 space-y-2">
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {track.description}
+                      </p>
+                      {activeLandmarks.length > 0 && (
+                        <div className="pt-1.5 border-t border-white/10">
+                          <div className="text-[10px] uppercase tracking-wider text-sky-300 mb-1 flex items-center gap-1">
+                            <MapPin className="w-3 h-3" />
+                            Nearby Real Landmarks
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {activeLandmarks.map((lm) => (
+                              <span
+                                key={lm.name}
+                                className="px-1.5 py-0.5 text-[10px] rounded bg-white/10 text-slate-200 border border-white/10"
+                                title={lm.category}
+                              >
+                                {lm.name}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </button>
               );
@@ -385,7 +648,7 @@ export function RwandaAtlasModal({
                   apiKey={MAPS_API_KEY}
                   language="en"
                   region="RW"
-                  libraries={['marker', 'places', 'routes']}
+                  libraries={['marker', 'places', 'routes', 'elevation']}
                 >
                   <GoogleMap
                     style={{ width: '100%', height: '100%' }}
@@ -411,6 +674,16 @@ export function RwandaAtlasModal({
                         setRouteSummary(summary);
                         setRouteError(err);
                       }}
+                      syncRequestNonce={syncRequestNonce}
+                      onSyncStateChange={({ loading, message, grid }) => {
+                        setSyncLoading(loading);
+                        setSyncMessage(message);
+                        if (grid) setSyncedGrid(grid);
+                      }}
+                      onElevationSynced={onElevationSynced}
+                      onLandmarksLoaded={(trackId, items) => {
+                        setLandmarksByTrack((prev) => ({ ...prev, [trackId]: items }));
+                      }}
                     />
                   </GoogleMap>
                 </APIProvider>
@@ -431,22 +704,44 @@ export function RwandaAtlasModal({
 
             {/* Bottom launch strip */}
             <div className="px-5 py-3.5 bg-[#091017] border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs text-slate-300 flex items-center gap-3">
+              <div className="text-xs text-slate-300 flex items-center gap-3 min-w-0">
                 <Navigation className="w-4 h-4 text-amber-400 shrink-0" />
-                <div>
-                  <span className="font-semibold text-white">{selectedTrack.name}</span>
-                  {routeSummary ? (
-                    <span className="ml-2 text-amber-300 font-mono-num">
-                      {routeSummary.distanceKm} km · ~{routeSummary.durationMin} min drive from Kigali
-                    </span>
-                  ) : routeError ? (
-                    <span className="ml-2 text-slate-400">{routeError}</span>
-                  ) : (
-                    <span className="ml-2 text-slate-400">{selectedTrack.provinceLabel}</span>
+                <div className="min-w-0">
+                  <div>
+                    <span className="font-semibold text-white">{selectedTrack.name}</span>
+                    {routeSummary ? (
+                      <span className="ml-2 text-amber-300 font-mono-num">
+                        {routeSummary.distanceKm} km · ~{routeSummary.durationMin} min drive from Kigali
+                      </span>
+                    ) : routeError ? (
+                      <span className="ml-2 text-slate-400">{routeError}</span>
+                    ) : (
+                      <span className="ml-2 text-slate-400">{selectedTrack.provinceLabel}</span>
+                    )}
+                  </div>
+                  {syncMessage && (
+                    <div className="text-[11px] text-emerald-300/90 font-mono-num mt-0.5 truncate">
+                      {syncMessage}
+                    </div>
                   )}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {MAPS_API_KEY && (
+                  <button
+                    type="button"
+                    disabled={syncLoading}
+                    onClick={() => setSyncRequestNonce((n) => n + 1)}
+                    className={`px-3.5 py-2 text-xs font-semibold rounded-lg border flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                      syncedGrid
+                        ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                        : 'border-sky-400/40 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    {syncLoading ? 'Syncing...' : syncedGrid ? 'Re-apply Real Topography' : 'Sync Real Topography'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {

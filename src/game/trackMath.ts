@@ -1,4 +1,4 @@
-import { SamplePoint, TrackDef } from './types';
+import { ElevationGrid, SamplePoint, TrackDef, TrackId } from './types';
 
 export interface TrackCurveData {
   track: TrackDef;
@@ -12,10 +12,57 @@ export interface TrackCurveData {
 }
 
 const curveCache = new Map<string, TrackCurveData>();
+const elevationGrids = new Map<TrackId, ElevationGrid>();
+
+export const TERRAIN_EXTENT = 540; // half-size of terrain world in meters (1080m x 1080m)
 
 /**
- * Closed Catmull-Rom interpolation in XZ plane.
+ * Attach a real Google Maps Elevation API grid for a track so the 3D hills,
+ * volcanoes, and Lake Kivu basin sculpt to real-world topography.
  */
+export function setTrackElevationGrid(trackId: TrackId, grid: ElevationGrid | null): void {
+  if (grid) {
+    elevationGrids.set(trackId, grid);
+  } else {
+    elevationGrids.delete(trackId);
+  }
+  curveCache.delete(trackId);
+}
+
+export function getTrackElevationGrid(trackId: TrackId): ElevationGrid | null {
+  return elevationGrids.get(trackId) ?? null;
+}
+
+/**
+ * Bilinearly sample a synced Google Elevation grid in world coordinates (meters).
+ * Scales vertical relief to stay exciting yet drivable in-game.
+ */
+function sampleElevationGrid(grid: ElevationGrid, x: number, z: number): number {
+  const u = Math.max(0, Math.min(1, (x + TERRAIN_EXTENT) / (TERRAIN_EXTENT * 2)));
+  const v = Math.max(0, Math.min(1, (z + TERRAIN_EXTENT) / (TERRAIN_EXTENT * 2)));
+  const gx = u * (grid.cols - 1);
+  const gz = v * (grid.rows - 1);
+  const x0 = Math.floor(gx);
+  const z0 = Math.floor(gz);
+  const x1 = Math.min(grid.cols - 1, x0 + 1);
+  const z1 = Math.min(grid.rows - 1, z0 + 1);
+  const fx = gx - x0;
+  const fz = gz - z0;
+
+  const s00 = grid.samplesM[z0 * grid.cols + x0] ?? 0;
+  const s10 = grid.samplesM[z0 * grid.cols + x1] ?? 0;
+  const s01 = grid.samplesM[z1 * grid.cols + x0] ?? 0;
+  const s11 = grid.samplesM[z1 * grid.cols + x1] ?? 0;
+
+  const top = s00 + (s10 - s00) * fx;
+  const bot = s01 + (s11 - s01) * fx;
+  const meters = top + (bot - top) * fz;
+  // Subtle dramatic vertical scale (real Kigali/Kivu spans ~50-350m across a region)
+  const span = Math.max(12, grid.maxElevM - grid.minElevM);
+  const scale = span > 180 ? 0.24 : span > 80 ? 0.36 : 0.48;
+  return meters * scale;
+}
+
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
   const t2 = t * t;
   const t3 = t2 * t;
@@ -29,44 +76,68 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
 }
 
 /**
- * Gentle, drivable rolling elevation profile per biome.
+ * Multi-octave geographically inspired Rwanda topography ("Land of a Thousand Hills").
+ * Shapes Kigali's iconic twin ridges (Mt Kigali / Rebero / Jali), Virunga volcano massifs,
+ * Huye terraced tea hills, Akagera undulating plains, and Lake Kivu steep shoreline cliffs & islands.
  */
 export function baseTerrainNoise(x: number, z: number, biome: TrackDef['biome']): number {
   if (biome === 'city') {
-    return (
-      Math.sin(x * 0.008) * Math.cos(z * 0.008) * 3.5 +
-      Math.sin(x * 0.019 + 1.2) * 1.1
-    );
+    // Rolling Kigali ridges + gentle Kimihurura basin around origin
+    const ridge1 = Math.sin(x * 0.0075 + 0.3) * Math.cos(z * 0.0072) * 6.4;
+    const ridge2 = Math.cos(x * 0.016 - z * 0.011) * 2.8;
+    const detail = Math.sin(x * 0.032 + 1.1) * Math.cos(z * 0.028) * 1.1;
+    // Iconic Mount Kigali shoulder to the west & Rebero ridge to the south
+    const mtKigali = Math.exp(-((x + 310) * (x + 310) + (z + 40) * (z + 40)) / 24000) * 34;
+    const rebero = Math.exp(-((x - 90) * (x - 90) + (z - 335) * (z - 335)) / 26000) * 26;
+    const jali = Math.exp(-((x + 60) * (x + 60) + (z + 365) * (z + 365)) / 30000) * 30;
+    return ridge1 + ridge2 + detail + mtKigali + rebero + jali;
   }
   if (biome === 'volcano') {
-    return (
-      Math.sin(x * 0.009) * Math.cos(z * 0.008) * 5.2 +
-      Math.cos((x + z) * 0.015) * 2.2
-    );
+    // Dramatic foothills sweeping upward toward northern Virunga massif (Karisimbi / Bisoke / Sabyinyo)
+    const foothill = Math.sin(x * 0.0085) * Math.cos(z * 0.0075) * 7.8 + Math.cos((x + z) * 0.014) * 3.4;
+    const northSlope = Math.max(0, (-z - 120) / 360);
+    const northRise = northSlope * northSlope * 38;
+    // Ridged volcanic spur to the east
+    const spur = Math.exp(-((x - 320) * (x - 320) + (z + 180) * (z + 180)) / 22000) * 28;
+    return foothill + northRise + spur;
   }
   if (biome === 'highland') {
-    return (
-      Math.sin(x * 0.011) * Math.sin(z * 0.009) * 6.0 +
-      Math.cos(x * 0.021) * 1.4
-    );
+    // Steep lush terraced tea hills of Southern Province (Huye)
+    const raw =
+      Math.sin(x * 0.0095) * Math.sin(z * 0.0085) * 11.5 +
+      Math.cos(x * 0.018 + z * 0.012) * 4.2;
+    // Subtle agricultural terrace stepping effect
+    const terraced = raw - Math.sin(raw * 1.15) * 0.55;
+    const westHill = Math.exp(-((x + 310) * (x + 310) + (z - 80) * (z - 80)) / 25000) * 32;
+    return terraced + westHill;
   }
   if (biome === 'savannah') {
-    return Math.sin(x * 0.007) * Math.cos(z * 0.007) * 2.0 + Math.sin(z * 0.015) * 0.8;
+    // Open Akagera plains punctuated by rocky kopje outcrops
+    const plains = Math.sin(x * 0.0065) * Math.cos(z * 0.0065) * 3.2 + Math.sin(z * 0.014) * 1.1;
+    const kopje1 = Math.exp(-((x + 190) * (x + 190) + (z + 250) * (z + 250)) / 6500) * 18;
+    const kopje2 = Math.exp(-((x - 310) * (x - 310) + (z - 220) * (z - 220)) / 9000) * 22;
+    return plains + kopje1 + kopje2;
   }
   if (biome === 'lake') {
-    return Math.sin(x * 0.009) * Math.cos(z * 0.009) * 2.4;
+    // Gentle shoreline rolling hills around Rubavu bay
+    return (
+      Math.sin(x * 0.0085) * Math.cos(z * 0.0085) * 4.8 +
+      Math.cos(x * 0.018 - 0.5) * 1.8
+    );
   }
-  // cliff
+  // cliff (Karongi Kivu Belt)
   return (
-    Math.sin(x * 0.01) * Math.cos(z * 0.009) * 4.8 +
-    Math.sin((x - z) * 0.014) * 2.0
+    Math.sin(x * 0.0095) * Math.cos(z * 0.009) * 8.2 +
+    Math.sin((x - z) * 0.015) * 3.6 +
+    Math.exp(-((x + 320) * (x + 320) + (z - 190) * (z - 190)) / 24000) * 30
   );
 }
 
-export function buildTrackCurve(track: TrackDef, sampleCount = 240): TrackCurveData {
+export function buildTrackCurve(track: TrackDef, sampleCount = 260): TrackCurveData {
   const cached = curveCache.get(track.id);
   if (cached) return cached;
 
+  const grid = elevationGrids.get(track.id) ?? null;
   const pts = track.controlPoints;
   const n = pts.length;
   const raw: Array<{ x: number; y: number; z: number }> = [];
@@ -81,18 +152,20 @@ export function buildTrackCurve(track: TrackDef, sampleCount = 240): TrackCurveD
     const p3 = pts[(seg + 2) % n];
     const x = catmullRom(p0[0], p1[0], p2[0], p3[0], t);
     const z = catmullRom(p0[1], p1[1], p2[1], p3[1], t);
-    let y = baseTerrainNoise(x, z, track.biome) * 0.65;
+    let y = grid
+      ? sampleElevationGrid(grid, x, z) * 0.55 + baseTerrainNoise(x, z, track.biome) * 0.18
+      : baseTerrainNoise(x, z, track.biome) * 0.55;
     if (track.hasWater) {
-      y = Math.max(y + 1.2, track.waterLevel + 3.2);
+      y = Math.max(y + 1.8, track.waterLevel + 3.8);
     }
     raw.push({ x, y, z });
   }
 
-  // Smooth elevation along loop so roads never have abrupt kinks
+  // Smooth elevation along loop so roads have sweeping grand grades without kinks
   const smoothY = new Array<number>(sampleCount).fill(0);
   for (let i = 0; i < sampleCount; i++) {
     let acc = 0;
-    const win = 5;
+    const win = 7;
     for (let k = -win; k <= win; k++) {
       acc += raw[(i + k + sampleCount) % sampleCount].y;
     }
@@ -118,7 +191,6 @@ export function buildTrackCurve(track: TrackDef, sampleCount = 240): TrackCurveD
     const len = Math.hypot(dx, dz) || 1;
     const tx = dx / len;
     const tz = dz / len;
-    // Right-hand outward normal in XZ
     const nx = -tz;
     const nz = tx;
 
@@ -159,17 +231,13 @@ export function buildTrackCurve(track: TrackDef, sampleCount = 240): TrackCurveD
 
 export interface RoadQuery {
   sampleIndex: number;
-  distance: number; // distance from centerline
+  distance: number;
   signedOffset: number;
   roadY: number;
   onRoad: boolean;
   sample: SamplePoint;
 }
 
-/**
- * Find the closest road sample point to (x, z).
- * Fast linear scan over 240 points (~microseconds).
- */
 export function queryNearestRoad(curve: TrackCurveData, x: number, z: number): RoadQuery {
   let bestIdx = 0;
   let bestDistSq = Infinity;
@@ -197,9 +265,6 @@ export function queryNearestRoad(curve: TrackCurveData, x: number, z: number): R
   };
 }
 
-/**
- * Sample road point smoothly by arc-length s (wrapping around loop).
- */
 export function sampleAtDistance(curve: TrackCurveData, sRaw: number): SamplePoint {
   const L = curve.totalLength;
   const s = ((sRaw % L) + L) % L;
@@ -238,51 +303,74 @@ export function sampleAtDistance(curve: TrackCurveData, sRaw: number): SamplePoi
 
 /**
  * Single source of truth for ground elevation across terrain mesh,
- * road embankment, vehicles, on-foot character, buildings, and foliage.
+ * road embankment, vehicles, on-foot character, houses, skyscrapers, and trees.
  */
 export function groundHeightAt(curve: TrackCurveData, x: number, z: number): number {
   const q = queryNearestRoad(curve, x, z);
   const track = curve.track;
+  const grid = elevationGrids.get(track.id) ?? null;
   const r = Math.hypot(x, z);
 
-  // Smoothly flatten central plaza around landmarks (within ~70m of origin)
-  const centerDist = r;
-  let natural = baseTerrainNoise(x, z, track.biome);
+  // Use live synced Google Elevation grid blended with micro-relief when available
+  let natural = grid
+    ? sampleElevationGrid(grid, x, z) * 0.92 + baseTerrainNoise(x, z, track.biome) * 0.25
+    : baseTerrainNoise(x, z, track.biome);
 
-  // Distant rising Rwanda hills & volcanic ring outside the track (natural perimeter!)
-  if (r > 300) {
-    const edge = (r - 300) / 140;
+  // Sweeping outer amphitheater of Rwandan hills & mountain horizons
+  if (r > 305) {
+    const edge = (r - 305) / 160;
+    const angle = Math.atan2(z, x);
     const hillBoost =
       track.biome === 'volcano'
-        ? 44
+        ? 58
         : track.biome === 'highland' || track.biome === 'cliff'
-        ? 28
+        ? 44
         : track.biome === 'city'
-        ? 20
-        : 15;
-    natural += edge * edge * hillBoost * (0.75 + 0.35 * Math.sin(Math.atan2(z, x) * 5));
+        ? 36
+        : 22;
+    natural +=
+      edge *
+      edge *
+      hillBoost *
+      (0.75 + 0.3 * Math.sin(angle * 5) + 0.18 * Math.cos(angle * 9 + 0.7));
   }
 
-  // Water-basin tracks carve a shimmering central lake / lagoon
-  if (track.hasWater && centerDist < 125) {
-    const basinT = Math.max(0, Math.min(1, (125 - centerDist) / 55));
+  // Water-basin tracks carve Lake Kivu (with lush Napoleon Island!) / Akagera Lake Ihema
+  if (track.hasWater && r < 145) {
+    const basinT = Math.max(0, Math.min(1, (145 - r) / 62));
     const smoothBasin = basinT * basinT * (3 - 2 * basinT);
     if (track.biome === 'lake' || track.biome === 'cliff') {
-      natural = natural * (1 - smoothBasin) + (track.waterLevel - 2.6) * smoothBasin;
-    } else if (track.biome === 'savannah' && x > 25 && Math.hypot(x - 105, z - 15) < 65) {
-      const wT = Math.max(0, Math.min(1, (65 - Math.hypot(x - 105, z - 15)) / 30));
-      natural = natural * (1 - wT) + (track.waterLevel - 1.6) * wT;
+      natural = natural * (1 - smoothBasin) + (track.waterLevel - 3.6) * smoothBasin;
+      // Iconic Napoleon-style lush islet rising dramatically from Lake Kivu center-west
+      const islandD = Math.hypot(x + 32, z + 18);
+      if (islandD < 44) {
+        const it = (44 - islandD) / 44;
+        natural += it * it * (track.biome === 'cliff' ? 24 : 14);
+      }
+      // Secondary small rocky islet
+      const island2D = Math.hypot(x - 62, z - 28);
+      if (island2D < 24) {
+        const it2 = (24 - island2D) / 24;
+        natural += it2 * it2 * 9.5;
+      }
+    } else if (track.biome === 'savannah') {
+      const lakeD = Math.hypot(x - 105, z - 15);
+      if (lakeD < 72) {
+        const wT = Math.max(0, Math.min(1, (72 - lakeD) / 34));
+        const sw = wT * wT * (3 - 2 * wT);
+        natural = natural * (1 - sw) + (track.waterLevel - 2.2) * sw;
+      }
     }
-  } else if (!track.hasWater && centerDist < 60) {
-    // Gentle elevated central civic plaza for Kigali / Musanze / Huye landmarks
-    const pT = Math.max(0, Math.min(1, (60 - centerDist) / 35));
+  } else if (!track.hasWater && r < 66) {
+    // Elevated sculpted central civic plaza for Kigali Convention Centre / Musanze Gate / Huye Pavilion
+    const pT = Math.max(0, Math.min(1, (66 - r) / 36));
     const smoothP = pT * pT * (3 - 2 * pT);
-    natural = natural * (1 - smoothP) + 0.5 * smoothP;
+    natural = natural * (1 - smoothP) + 0.8 * smoothP;
   }
 
-  // Blend smoothly into road deck so terrain hugs the asphalt with zero z-fighting
-  const roadEdge = curve.halfWidth + 2.4;
-  const blendWidth = 14;
+  // Hug road deck seamlessly with raised sidewalk shoulders and smooth embankment
+  const roadEdge = curve.halfWidth + 3.8;
+  const blendWidth = 18;
   if (q.distance <= roadEdge) {
     return q.roadY - 0.14;
   }
@@ -295,23 +383,60 @@ export function groundHeightAt(curve: TrackCurveData, x: number, z: number): num
 }
 
 /**
- * Exact surface height for driving/walking (uses elevated road surface when on road).
+ * Exact surface height for driving/walking (includes road deck & sidewalks).
  */
 export function surfaceHeightAt(curve: TrackCurveData, x: number, z: number): number {
   const q = queryNearestRoad(curve, x, z);
-  if (q.distance <= curve.halfWidth + 0.8) {
+  if (q.distance <= curve.halfWidth + 0.85) {
     return q.roadY + 0.04;
   }
+  // Raised interlocking stone sidewalk shoulder
+  if (q.distance <= curve.halfWidth + 3.6) {
+    return q.roadY + 0.22;
+  }
   const gh = groundHeightAt(curve, x, z);
-  if (curve.track.hasWater && gh < curve.track.waterLevel + 0.15) {
-    return curve.track.waterLevel + 0.15;
+  if (curve.track.hasWater && gh < curve.track.waterLevel + 0.18) {
+    return curve.track.waterLevel + 0.18;
   }
   return gh;
+}
+
+/**
+ * Compute surface normal & slope grade along a heading vector for realistic hill climbing.
+ */
+export function slopeGradeAlong(
+  curve: TrackCurveData,
+  x: number,
+  z: number,
+  dirX: number,
+  dirZ: number
+): number {
+  const eps = 1.1;
+  const hFwd = surfaceHeightAt(curve, x + dirX * eps, z + dirZ * eps);
+  const hBack = surfaceHeightAt(curve, x - dirX * eps, z - dirZ * eps);
+  return Math.atan2(hFwd - hBack, eps * 2);
+}
+
+export function terrainNormalAt(
+  curve: TrackCurveData,
+  x: number,
+  z: number
+): { nx: number; ny: number; nz: number } {
+  const eps = 1.2;
+  const hl = surfaceHeightAt(curve, x - eps, z);
+  const hr = surfaceHeightAt(curve, x + eps, z);
+  const hb = surfaceHeightAt(curve, x, z - eps);
+  const hf = surfaceHeightAt(curve, x, z + eps);
+  const nx = hl - hr;
+  const ny = eps * 2;
+  const nz = hb - hf;
+  const len = Math.hypot(nx, ny, nz) || 1;
+  return { nx: nx / len, ny: ny / len, nz: nz / len };
 }
 
 export function isWaterAt(curve: TrackCurveData, x: number, z: number): boolean {
   if (!curve.track.hasWater) return false;
   const q = queryNearestRoad(curve, x, z);
-  if (q.distance <= curve.halfWidth + 1.5) return false;
+  if (q.distance <= curve.halfWidth + 3.8) return false;
   return groundHeightAt(curve, x, z) < curve.track.waterLevel;
 }

@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Car,
+  Clock,
   CloudRain,
   Footprints,
   MapPin,
+  Mountain,
   Pause,
   Play,
   RotateCcw,
@@ -15,11 +17,11 @@ import {
 } from 'lucide-react';
 import { GameEngine } from './game/GameEngine';
 import { TRACKS, TOTAL_LANDMARKS, getCarById, getTrackById } from './game/data';
-import { HudSnapshot, SaveData, TrackId } from './game/types';
+import { HudSnapshot, SaveData, TimeOfDay, TrackId, WeatherMode } from './game/types';
 import { formatRaceTime, formatRwf, loadSaveData, persistSaveData } from './game/storage';
 import { Minimap } from './components/Minimap';
 import { GarageModal } from './components/GarageModal';
-import { RwandaAtlasModal } from './components/RwandaAtlasModal';
+import { RwandaAtlasModal, loadCachedElevationGrid } from './components/RwandaAtlasModal';
 
 const INITIAL_HUD: HudSnapshot = {
   gameState: 'title',
@@ -28,6 +30,8 @@ const INITIAL_HUD: HudSnapshot = {
   cameraMode: 'chase',
   trackId: 'kigali_sprint',
   timeOfDay: 'golden',
+  timeHours: 17.2,
+  autoCycle: false,
   weather: 'clear',
   speedKmh: 0,
   gear: 1,
@@ -51,8 +55,30 @@ const INITIAL_HUD: HudSnapshot = {
   totalLandmarks: TOTAL_LANDMARKS,
   toast: null,
   creditsRwf: 150000,
+  elevationM: 0,
+  elevationSynced: false,
+  staminaPct: 100,
+  climbing: false,
+  slopePct: 0,
+  headingDeg: 0,
   result: null,
 };
+
+const VALID_TIMES: TimeOfDay[] = ['dawn', 'midday', 'golden', 'dusk', 'night'];
+const VALID_WEATHERS: WeatherMode[] = ['clear', 'mist', 'rain', 'storm'];
+
+function formatClock(hours: number): string {
+  const normalized = ((hours % 24) + 24) % 24;
+  const hh = Math.floor(normalized);
+  const mm = Math.floor((normalized - hh) * 60);
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+function compassLabel(deg: number): string {
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  const idx = Math.round((((deg % 360) + 360) % 360) / 45) % 8;
+  return dirs[idx];
+}
 
 function RwandaEmblem() {
   return (
@@ -158,10 +184,31 @@ export default function App() {
     engineRef.current = engine;
 
     const params = new URLSearchParams(window.location.search);
+    const trackParam = params.get('track') as TrackId | null;
+    const validTrack = trackParam && TRACKS.some((t) => t.id === trackParam) ? trackParam : null;
+    if (validTrack) {
+      setSelectedTitleTrack(validTrack);
+      engine.loadTrack(validTrack);
+      const cached = loadCachedElevationGrid(validTrack);
+      if (cached) engine.applyElevationGrid(cached);
+    } else {
+      const cached = loadCachedElevationGrid('kigali_sprint');
+      if (cached) engine.applyElevationGrid(cached);
+    }
+
+    const timeParam = params.get('time') as TimeOfDay | null;
+    if (timeParam && VALID_TIMES.includes(timeParam)) {
+      engine.setTimeOfDay(timeParam);
+    }
+    const weatherParam = params.get('weather') as WeatherMode | null;
+    if (weatherParam && VALID_WEATHERS.includes(weatherParam)) {
+      engine.setWeather(weatherParam);
+    }
+
     if (params.get('autostart') === '1') {
       const mode = params.get('mode') === 'explore' ? 'explore' : 'race';
-      if (mode === 'explore') engine.startExplore();
-      else engine.startRace();
+      if (mode === 'explore') engine.startExplore(validTrack ?? undefined);
+      else engine.startRace(validTrack ?? undefined);
     }
 
     return () => {
@@ -183,15 +230,22 @@ export default function App() {
   };
   const curve = engineRef.current?.getTrackCurve() ?? null;
 
+  const applyCachedElevation = (id: TrackId) => {
+    const cached = loadCachedElevationGrid(id);
+    if (cached) engineRef.current?.applyElevationGrid(cached);
+  };
+
   const handleSelectTrackFromTitle = (id: TrackId) => {
     setSelectedTitleTrack(id);
     engineRef.current?.loadTrack(id);
+    applyCachedElevation(id);
   };
 
   const handleAtlasLaunch = (id: TrackId, mode: 'race' | 'explore') => {
     setSelectedTitleTrack(id);
     if (mode === 'explore') engineRef.current?.startExplore(id);
     else engineRef.current?.startRace(id);
+    applyCachedElevation(id);
   };
 
   const blurAndRun = (e: React.MouseEvent<HTMLButtonElement>, fn: () => void) => {
@@ -343,8 +397,10 @@ export default function App() {
           <div className="flex items-start justify-between gap-3">
             {/* Top-left race/explore telemetry */}
             <div className="rounded-xl bg-[#081016]/82 border border-white/15 px-3.5 py-2 shadow-lg">
-              <div className="text-[11px] font-semibold text-amber-400 tracking-wide whitespace-nowrap">
-                {currentTrack.name} · {currentTrack.region}
+              <div className="flex items-center gap-2 text-[11px] font-semibold text-amber-400 tracking-wide whitespace-nowrap">
+                <span>
+                  {currentTrack.name} · {currentTrack.region}
+                </span>
               </div>
               {hud.playMode === 'race' ? (
                 <div className="flex items-baseline gap-4 mt-0.5">
@@ -378,7 +434,7 @@ export default function App() {
               ) : (
                 <div className="flex items-baseline gap-4 mt-0.5">
                   <div className="text-xs font-semibold text-emerald-400">
-                    {hud.controlMode === 'foot' ? 'On Foot' : 'Driving'}
+                    {hud.controlMode === 'foot' ? (hud.climbing ? 'Climbing' : 'On Foot') : 'Driving'}
                   </div>
                   <div className="text-xs text-slate-200 font-mono-num">
                     Landmarks {hud.discoveredCount}/{hud.totalLandmarks}
@@ -388,6 +444,19 @@ export default function App() {
                   </div>
                 </div>
               )}
+              <div className="flex items-center gap-3 mt-1 pt-1 border-t border-white/10 text-[10px] font-mono-num text-slate-300 whitespace-nowrap">
+                <span className="flex items-center gap-1">
+                  <Clock className="w-3 h-3 text-amber-300" />
+                  {formatClock(hud.timeHours)}
+                </span>
+                <span>{compassLabel(hud.headingDeg)} {Math.round(((hud.headingDeg % 360) + 360) % 360)}°</span>
+                <span className="flex items-center gap-1 text-emerald-300">
+                  <Mountain className="w-3 h-3" />
+                  {hud.elevationSynced
+                    ? `${Math.round(hud.elevationM).toLocaleString()} m ASL`
+                    : `Elev ${hud.elevationM >= 0 ? '+' : ''}${Math.round(hud.elevationM)}m`}
+                </span>
+              </div>
             </div>
 
             {/* Top-right utility icon buttons */}
@@ -430,11 +499,26 @@ export default function App() {
                 type="button"
                 tabIndex={-1}
                 aria-label="Cycle Time of Day"
-                title={`Time: ${hud.timeOfDay}`}
+                title={`Time: ${hud.timeOfDay} (${formatClock(hud.timeHours)})`}
                 onClick={(e) => blurAndRun(e, () => engineRef.current?.cycleTimeOfDay())}
                 className="w-9 h-9 rounded-lg bg-[#081016]/85 border border-white/15 text-amber-300 hover:bg-[#132330] flex items-center justify-center cursor-pointer"
               >
                 <Sun className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Toggle Auto 24h Day/Night Cycle"
+                title={hud.autoCycle ? '24h Cycle: ON' : '24h Cycle: OFF'}
+                onClick={(e) => blurAndRun(e, () => engineRef.current?.toggleAutoCycle())}
+                className={`h-9 px-2 rounded-lg border text-[10px] font-mono-num font-bold flex items-center gap-1 cursor-pointer ${
+                  hud.autoCycle
+                    ? 'bg-amber-500/25 border-amber-400/70 text-amber-200'
+                    : 'bg-[#081016]/85 border-white/15 text-slate-300 hover:bg-[#132330]'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                24h
               </button>
               <button
                 type="button"
@@ -648,12 +732,35 @@ export default function App() {
                 )}
               </div>
             ) : (
-              <div className="hidden sm:block rounded-xl bg-[#081016]/85 border border-emerald-400/30 px-4 py-3 text-right">
-                <div className="text-[10px] uppercase tracking-wider text-emerald-400">
-                  Exploration Mode
+              <div className="hidden sm:block rounded-xl bg-[#081016]/85 border border-emerald-400/30 px-4 py-3 text-right min-w-[205px]">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[10px] uppercase tracking-wider text-emerald-400">
+                    {hud.climbing ? 'Hill Climb' : 'Exploration'}
+                  </span>
+                  <span className="text-[11px] font-mono-num text-amber-300">
+                    Grade {hud.slopePct > 0 ? `+${hud.slopePct}` : hud.slopePct}%
+                  </span>
                 </div>
-                <div className="font-display text-lg font-bold text-white">On Foot</div>
-                <div className="text-[11px] text-slate-300 mt-0.5">
+                <div className="font-display text-lg font-bold text-white">
+                  {hud.climbing ? 'Climbing Slope' : 'On Foot'}
+                </div>
+                {(hud.climbing || hud.staminaPct < 100) && (
+                  <div className="mt-2">
+                    <div className="flex items-center justify-between text-[10px] uppercase text-slate-400 mb-0.5">
+                      <span>Stamina</span>
+                      <span className="font-mono-num text-emerald-300">{hud.staminaPct}%</span>
+                    </div>
+                    <div className="h-1.5 w-full bg-white/10 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-75 ${
+                          hud.staminaPct < 25 ? 'bg-amber-400' : 'bg-emerald-400'
+                        }`}
+                        style={{ width: `${hud.staminaPct}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+                <div className="text-[11px] text-slate-300 mt-1.5">
                   WASD Walk · Shift Run · Space Jump · Q/E Turn
                 </div>
               </div>
@@ -813,6 +920,7 @@ export default function App() {
         currentTrackId={hud.trackId}
         onClose={() => setAtlasOpen(false)}
         onSelectTrack={handleAtlasLaunch}
+        onElevationSynced={(grid) => engineRef.current?.applyElevationGrid(grid)}
       />
     </div>
   );

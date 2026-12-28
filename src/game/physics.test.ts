@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CARS, TRACKS, getEffectiveCarStats } from './data';
-import { buildTrackCurve, groundHeightAt, sampleAtDistance, surfaceHeightAt } from './trackMath';
+import {
+  buildTrackCurve,
+  groundHeightAt,
+  sampleAtDistance,
+  setTrackElevationGrid,
+  surfaceHeightAt,
+} from './trackMath';
 import {
   createInitialCarState,
   createInitialFootState,
@@ -120,3 +126,52 @@ test('on-foot player spawns near car, walks, jumps, and re-enters proximity', ()
   }
   assert.equal(isPlayerNearCar(foot, car), false, 'sprinting away leaves car radius');
 });
+
+test('elevation grid bilinear interpolation shifts terrain and triggers hill climbing', () => {
+  const track = TRACKS.find((t) => t.id === 'musanze_volcano') ?? TRACKS[1];
+  const cols = 4;
+  const rows = 4;
+  // Steep ramp rising toward +Z (south) so any walker moving along +Z climbs uphill
+  const samplesM: number[] = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      samplesM.push(r * 65);
+    }
+  }
+  setTrackElevationGrid(track.id, {
+    trackId: track.id,
+    cols,
+    rows,
+    minElevM: 1850,
+    maxElevM: 2045,
+    centerElevM: 1940,
+    samplesM,
+    source: 'google_elevation',
+    fetchedAt: Date.now(),
+  });
+
+  const curve = buildTrackCurve(track);
+  const lowY = groundHeightAt(curve, 0, -250);
+  const highY = groundHeightAt(curve, 0, 250);
+  assert.ok(highY > lowY + 12, `expected terrain ramp highY (${highY}) > lowY (${lowY}) + 12`);
+
+  const car = createInitialCarState(curve, 0, 0, 100);
+  const foot = createInitialFootState(curve, car);
+  foot.x = 0;
+  foot.z = 0;
+  foot.heading = 0; // moving toward +Z (up the ramp)
+  foot.y = groundHeightAt(curve, foot.x, foot.z);
+  foot.stamina = 100;
+
+  // Step uphill sprinting for a moment
+  const sprintInput = { ...emptyInput(), forward: true, nitro: true };
+  for (let i = 0; i < 35; i++) {
+    stepFootPhysics(foot, sprintInput, 0, curve, 0.04);
+  }
+  assert.ok(foot.stamina < 100, `expected stamina drain while sprinting/climbing, got ${foot.stamina}`);
+  assert.ok(Number.isFinite(foot.slopeAngle) && Number.isFinite(foot.leanAngle));
+
+  // Reset grid cleanly so other tests remain isolated
+  setTrackElevationGrid(track.id, null);
+});
+

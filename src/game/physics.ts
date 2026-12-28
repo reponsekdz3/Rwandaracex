@@ -10,10 +10,11 @@ import {
   TrackCurveData,
   queryNearestRoad,
   sampleAtDistance,
+  slopeGradeAlong,
   surfaceHeightAt,
 } from './trackMath';
 
-export const WORLD_RADIUS = 385;
+export const WORLD_RADIUS = 440;
 
 export function createInitialCarState(
   curve: TrackCurveData,
@@ -84,6 +85,10 @@ export function createInitialFootState(
     jumpBufferTimer: 0,
     walkDistance: 0,
     sprinting: false,
+    climbing: false,
+    stamina: 100,
+    slopeAngle: 0,
+    leanAngle: 0,
     scaleY: 1,
     scaleXZ: 1,
   };
@@ -150,8 +155,14 @@ export function stepCarPhysics(
       forwardVel -= stats.accel * 0.55 * dt;
       car.braking = true;
     }
-  } else {
-    // Rolling & aerodynamic drag
+  }
+
+  // Real slope gravity resistance/assist on Kigali & Virunga hills
+  const roadSlope = slopeGradeAlong(curve, car.x, car.z, fx, fz);
+  forwardVel -= Math.sin(roadSlope) * 14.5 * dt;
+
+  // Rolling & aerodynamic drag
+  if (!input.forward && !input.backward) {
     forwardVel *= Math.exp(-(car.onRoad ? 0.58 : 1.45) * dt);
   }
 
@@ -408,23 +419,63 @@ export function stepFootPhysics(
   let moveZ = camFwdZ * forwardInput + camRightZ * strafeInput;
   const moveLen = Math.hypot(moveX, moveZ);
 
-  foot.sprinting = input.nitro && moveLen > 0.1;
-  const targetSpeed = moveLen > 0.1 ? (foot.sprinting ? 14.5 : 7.8) : 0;
-
+  // Compute real slope grade along movement direction for hill climbing
+  let slopeAngle = 0;
   if (moveLen > 0.1) {
-    moveX /= moveLen;
-    moveZ /= moveLen;
-    const desiredYaw = Math.atan2(moveX, moveZ);
-    foot.heading = wrapAngle(foot.heading + wrapAngle(desiredYaw - foot.heading) * (1 - Math.exp(-14 * dt)));
+    const nx = moveX / moveLen;
+    const nz = moveZ / moveLen;
+    slopeAngle = slopeGradeAlong(curve, foot.x, foot.z, nx, nz);
+    const desiredYaw = Math.atan2(nx, nz);
+    foot.heading = wrapAngle(
+      foot.heading + wrapAngle(desiredYaw - foot.heading) * (1 - Math.exp(-14 * dt))
+    );
+    moveX = nx;
+    moveZ = nz;
   }
 
-  const accel = foot.grounded ? 14 : 6;
+  const climbingUphill = foot.grounded && moveLen > 0.1 && slopeAngle > 0.18;
+  foot.climbing = climbingUphill;
+  foot.slopeAngle += (slopeAngle - foot.slopeAngle) * (1 - Math.exp(-10 * dt));
+
+  const wantsSprint = input.nitro && moveLen > 0.1 && foot.stamina > 2;
+  foot.sprinting = wantsSprint;
+
+  // Slope-responsive movement speed (authentic uphill hiking power & downhill momentum)
+  const slopeSpeedFactor =
+    slopeAngle > 0.1
+      ? Math.max(0.56, 1 - slopeAngle * 0.72)
+      : slopeAngle < -0.1
+      ? Math.min(1.22, 1 + Math.abs(slopeAngle) * 0.35)
+      : 1.0;
+
+  const baseTargetSpeed = wantsSprint ? 16.0 : 8.6;
+  const targetSpeed = moveLen > 0.1 ? baseTargetSpeed * slopeSpeedFactor : 0;
+
+  // Stamina drains during sprint or steep uphill climbing, recovers quickly when walking/resting
+  if (wantsSprint && climbingUphill) {
+    foot.stamina = Math.max(0, foot.stamina - 22 * dt);
+  } else if (wantsSprint) {
+    foot.stamina = Math.max(0, foot.stamina - 14 * dt);
+  } else if (climbingUphill && moveLen > 0.1) {
+    foot.stamina = Math.max(0, foot.stamina - 6 * dt);
+  } else {
+    foot.stamina = Math.min(100, foot.stamina + (moveLen > 0.1 ? 14 : 26) * dt);
+  }
+
+  // Forward/back torso lean matches sprint & hill slope naturally
+  const targetLean =
+    moveLen > 0.1
+      ? (wantsSprint ? 0.18 : 0.06) + Math.max(-0.18, Math.min(0.42, slopeAngle * 0.8))
+      : 0;
+  foot.leanAngle += (targetLean - foot.leanAngle) * (1 - Math.exp(-10 * dt));
+
+  const accel = foot.grounded ? 15 : 6;
   foot.vx += (moveX * targetSpeed - foot.vx) * (1 - Math.exp(-accel * dt));
   foot.vz += (moveZ * targetSpeed - foot.vz) * (1 - Math.exp(-accel * dt));
 
   // Coyote time + jump buffering
   if (foot.grounded) {
-    foot.coyoteTimer = 0.11;
+    foot.coyoteTimer = 0.12;
   } else {
     foot.coyoteTimer = Math.max(0, foot.coyoteTimer - dt);
   }
@@ -436,7 +487,7 @@ export function stepFootPhysics(
 
   const wasGrounded = foot.grounded;
   if (foot.jumpBufferTimer > 0 && foot.coyoteTimer > 0) {
-    foot.vy = 10.6;
+    foot.vy = climbingUphill ? 11.4 : 10.8;
     foot.grounded = false;
     foot.coyoteTimer = 0;
     foot.jumpBufferTimer = 0;
@@ -452,11 +503,11 @@ export function stepFootPhysics(
 
   // Keep player inside world valley
   const dist = Math.hypot(foot.x, foot.z);
-  if (dist > WORLD_RADIUS - 6) {
+  if (dist > WORLD_RADIUS - 8) {
     const ux = foot.x / dist;
     const uz = foot.z / dist;
-    foot.x = ux * (WORLD_RADIUS - 6);
-    foot.z = uz * (WORLD_RADIUS - 6);
+    foot.x = ux * (WORLD_RADIUS - 8);
+    foot.z = uz * (WORLD_RADIUS - 8);
   }
 
   const floorY = surfaceHeightAt(curve, foot.x, foot.z);
