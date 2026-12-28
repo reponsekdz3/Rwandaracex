@@ -229,6 +229,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
   const [routeLoading, setRouteLoading] = useState(false);
   const [isFollowing, setIsFollowing] = useState(false);
   const [showDestinations, setShowDestinations] = useState(false);
+  const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [coordinates, setCoordinates] = useState('Kigali · Rwanda');
   const [weatherReport, setWeatherReport] = useState<RwandaWeather | null>(null);
   const [weatherError, setWeatherError] = useState<string | null>(null);
@@ -831,7 +832,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
 
   return (
     <div className={'fixed inset-0 z-[80] bg-[#071019] text-white ' + (open ? '' : 'hidden')}>
-      <div ref={host} className="absolute inset-0" />
+      <div ref={host} className="absolute inset-0 touch-none" />
       {weatherReport && (weatherReport.rain > 0.15 || weatherReport.code >= 51 && weatherReport.code <= 82 || weatherReport.code >= 95) && <div aria-hidden="true" className="absolute inset-0 z-[2] pointer-events-none opacity-70" style={{ backgroundImage: 'repeating-linear-gradient(105deg, transparent 0px, transparent 11px, rgba(190,220,255,.36) 12px, transparent 13px)', backgroundSize: '38px 52px', animation: 'rwanda-rain-fall 420ms linear infinite', opacity: Math.min(0.72, 0.18 + weatherReport.rain * 0.22) }} />}
       {weatherReport && weatherReport.humidity > 82 && <div aria-hidden="true" className="absolute inset-0 z-[1] pointer-events-none" style={{ background: 'linear-gradient(180deg, rgba(205,220,230,.08), rgba(205,220,230,.02) 55%, rgba(205,220,230,.1))', opacity: Math.min(0.42, (weatherReport.humidity - 82) * 0.018) }} />}
       <style>{'@keyframes rwanda-rain-fall { from { background-position: 0 0; } to { background-position: -12px 52px; } }'}</style>
@@ -850,8 +851,9 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
         </div>
       </header>
 
-      <aside className="absolute left-3 top-[112px] sm:top-[122px] z-10 w-[min(340px,calc(100vw-24px))] max-h-[calc(100vh-160px)] overflow-y-auto custom-scroll rounded-2xl border border-white/15 bg-[#071019]/90 backdrop-blur-xl p-3 shadow-2xl">
-        <div className="flex items-center justify-between mb-2"><div className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-300">Choose transport</div><span className="text-[9px] text-emerald-300">REAL WORLD</span></div>
+      <button onClick={() => setMobilePanelOpen((value) => !value)} className="md:hidden absolute left-3 top-[112px] z-20 rounded-xl border border-white/15 bg-[#071019]/90 px-3 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur-xl" aria-expanded={mobilePanelOpen} aria-controls="rwanda-world-panel">{mobilePanelOpen ? 'Close explorer panel' : 'Explorer controls'}</button>
+      <aside id="rwanda-world-panel" className={'absolute left-3 top-[154px] md:top-[122px] z-10 w-[min(340px,calc(100vw-24px))] max-h-[calc(100dvh-220px)] md:max-h-[calc(100vh-160px)] overflow-y-auto overscroll-contain custom-scroll rounded-2xl border border-white/15 bg-[#071019]/95 backdrop-blur-xl p-3 shadow-2xl ' + (mobilePanelOpen ? 'block' : 'hidden md:block')}>
+        <div className="flex items-center justify-between mb-2"><div className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-300">Choose transport</div><span className="text-[9px] text-emerald-300">REAL WORLD</span><button onClick={() => setMobilePanelOpen(false)} className="md:hidden rounded-md px-2 py-1 text-xs text-slate-300" aria-label="Close explorer controls">✕</button></div>
         <div className="grid grid-cols-3 gap-1.5">
           {(['walk', 'run', 'moto', 'car', 'minibus'] as TravelMode[]).map((item) => (
             <button key={item} onClick={() => changeMode(item)} className={'rounded-xl border px-2 py-2 text-[11px] font-semibold flex flex-col items-center gap-1 ' + (mode === item ? 'border-emerald-300 bg-emerald-400/15 text-emerald-100' : 'border-white/10 bg-white/[0.04] text-slate-300')}>
@@ -911,7 +913,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
         </div>
       </aside>
 
-      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 w-[min(520px,calc(100vw-24px))] rounded-2xl border border-white/15 bg-[#071019]/88 backdrop-blur-xl px-3 py-2.5 shadow-2xl">
+      <div className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-10 w-[min(520px,calc(100vw-24px))] rounded-2xl border border-white/15 bg-[#071019]/92 backdrop-blur-xl px-3 py-2.5 shadow-2xl">
         <div className="flex items-center justify-between gap-2 text-[10px] text-slate-300"><span><b className="text-white">{MODES[mode].label}</b> · WASD / arrow keys to move · A/D to turn</span><span className="text-emerald-300">Explore mode</span></div>
         <div className="mt-2 flex items-center justify-center gap-2 md:hidden">
           <button onPointerDown={() => setControl('ArrowLeft', true)} onPointerUp={() => setControl('ArrowLeft', false)} onPointerLeave={() => setControl('ArrowLeft', false)} className="h-11 w-12 rounded-xl border border-white/15 bg-white/10 flex items-center justify-center touch-none"><ArrowLeft className="w-5 h-5" /></button>
