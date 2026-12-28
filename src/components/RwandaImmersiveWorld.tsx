@@ -14,7 +14,6 @@ const CESIUM_VERSION = '1.144';
 const ROAD_SERVICE = 'https://geodata.rw/server/rest/services/basemap/Road_network/MapServer/0/query';
 const KIGALI_BUILDINGS = 'https://services7.arcgis.com/htgaiKX6RV2DDGgK/ArcGIS/rest/services/Kigali_Building_Use__Parcels_Zoning/FeatureServer/0/query';
 // Rwanda Space Agency national building-footprint layer; viewport queries keep payloads bounded.
-const RWANDA_BUILDINGS = 'https://gh.space.gov.rw/server/rest/services/Hosted/Building_Footprint/FeatureServer/0/query';
 const OSM_OVERPASS = 'https://overpass-api.de/api/interpreter';
 const PEDESTRIAN_MODEL = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMan/glTF-Binary/CesiumMan.glb';
 const DISTRICT_SERVICE = 'https://gis-server.statistics.gov.rw/server/rest/services/Hosted/District_Boundary_2022/FeatureServer/0/query';
@@ -203,8 +202,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
   const roadSource = useRef<any>(null);
   const buildingSource = useRef<any>(null);
   const buildingExtent = useRef('');
-  const nationalBuildingSource = useRef<any>(null);
-  const nationalBuildingExtent = useRef('');
+  const osmBuildingEntities = useRef<any[]>([]);
   const osmRoadEntities = useRef<any[]>([]);
   const waterEntities = useRef<any[]>([]);
   const ambientActors = useRef<Array<{ entity: any; path: GeoPoint[]; distance: number; speed: number; kind: 'person' | 'vehicle' }>>([]);
@@ -401,47 +399,6 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
     await v.dataSources.add(source);
   };
 
-  // Outside Kigali, use the Rwanda Space Agency's nationwide extracted footprints.
-  // Footprints are real mapped geometry; heights are extruded only when supplied by the source.
-  const loadNationalBuildings = async (v: any, C: any, signal: AbortSignal) => {
-    const rect = v.camera.computeViewRectangle(C.Ellipsoid.WGS84);
-    if (!rect) return;
-    const west = C.Math.toDegrees(rect.west), south = C.Math.toDegrees(rect.south);
-    const east = C.Math.toDegrees(rect.east), north = C.Math.toDegrees(rect.north);
-    if (west < 28.86 || east > 30.89 || south < -2.84 || north > -1.04) return;
-    if (east - west > 0.045 || north - south > 0.045) return;
-    // Kigali has a more detailed, separately validated building-use dataset.
-    if (west < 30.04 && east > 29.72 && south < -1.78 && north > -2.08) return;
-    const extent = [west, south, east, north].map((n) => n.toFixed(4)).join(',');
-    if (nationalBuildingExtent.current === extent) return;
-    const params = new URLSearchParams({
-      where: '1=1', outFields: '*', returnGeometry: 'true', outSR: '4326',
-      inSR: '4326', geometry: extent, geometryType: 'esriGeometryEnvelope',
-      spatialRel: 'esriSpatialRelIntersects', resultRecordCount: '1500', f: 'geojson',
-    });
-    const response = await fetch(RWANDA_BUILDINGS + '?' + params.toString(), { signal });
-    if (!response.ok) throw new Error('Rwanda national building footprint service returned ' + response.status);
-    const data = await response.json();
-    if (data.error || !Array.isArray(data.features)) throw new Error(data.error?.message || 'Rwanda national building footprints unavailable.');
-    if (signal.aborted) return;
-    const source = await C.GeoJsonDataSource.load(data, { clampToGround: true });
-    if (signal.aborted) return;
-    source.entities.values.forEach((entity: any) => {
-      if (!entity.polygon) return;
-      const props = entity.properties?.getValue?.(C.JulianDate.now()) || {};
-      const heightKey = Object.keys(props).find((key) => /(^|_)(height|height_m|building_height)(_|$)/i.test(key) && Number.isFinite(Number(props[key])) && Number(props[key]) > 0);
-      if (heightKey) entity.polygon.extrudedHeight = Number(props[heightKey]);
-      entity.polygon.material = C.Color.fromCssColorString('#c8b9a5').withAlpha(0.76);
-      entity.polygon.outline = true;
-      entity.polygon.outlineColor = C.Color.fromCssColorString('#f1e8d9').withAlpha(0.28);
-    });
-    if (nationalBuildingSource.current) v.dataSources.remove(nationalBuildingSource.current, true);
-    nationalBuildingSource.current = source;
-    nationalBuildingExtent.current = extent;
-    await v.dataSources.add(source);
-    v.scene.requestRender();
-  };
-
   const loadOsmStreetsWaterAndLife = async (v: any, C: any, signal: AbortSignal) => {
     const rect = v.camera.computeViewRectangle(C.Ellipsoid.WGS84);
     if (!rect) return;
@@ -451,7 +408,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
     const extent = [west, south, east, north].map((n) => n.toFixed(3)).join(',');
     if (osmExtent.current === extent) return;
     const bbox = [south, west, north, east].join(',');
-    const query = '[out:json][timeout:18];(way["highway"](' + bbox + ');way["natural"="water"](' + bbox + ');way["waterway"~"river|stream|canal"](' + bbox + '););out tags geom 650;';
+    const query = '[out:json][timeout:22];(way["highway"](' + bbox + ');way["building"](' + bbox + ');way["natural"="water"](' + bbox + ');way["waterway"~"river|stream|canal"](' + bbox + '););out tags geom 1800;';
     const response = await fetch(OSM_OVERPASS, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' }, body: 'data=' + encodeURIComponent(query), signal });
     if (!response.ok) throw new Error('OpenStreetMap detailed street service returned ' + response.status);
     const data = await response.json();
@@ -459,16 +416,34 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
     if (signal.aborted) return;
 
     osmRoadEntities.current.forEach((entity) => v.entities.remove(entity));
+    osmBuildingEntities.current.forEach((entity) => v.entities.remove(entity));
     waterEntities.current.forEach((entity) => v.entities.remove(entity));
     ambientActors.current.forEach((actor) => v.entities.remove(actor.entity));
-    osmRoadEntities.current = []; waterEntities.current = []; ambientActors.current = [];
+    osmRoadEntities.current = []; osmBuildingEntities.current = []; waterEntities.current = []; ambientActors.current = [];
 
     const vehiclePaths: GeoPoint[][] = [];
     const footPaths: GeoPoint[][] = [];
     for (const way of ways) {
       const points = way.geometry.map((point: any) => ({ lat: Number(point.lat), lng: Number(point.lon) }));
       const tags = way.tags || {};
-      if (tags.highway) {
+      if (tags.building && points.length >= 4 && distance(points[0], points[points.length - 1]) < 5) {
+        const ring = points.slice(0, -1);
+        const levels = Number(tags['building:levels'] || tags.levels || 0);
+        const rawHeight = Number(String(tags.height || '').replace(/[^0-9.]/g, ''));
+        const height = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : (Number.isFinite(levels) && levels > 0 ? levels * 3 : 0);
+        const building = v.entities.add({
+          polygon: {
+            hierarchy: C.Cartesian3.fromDegreesArray(ring.flatMap((point: GeoPoint) => [point.lng, point.lat])),
+            height: 0,
+            ...(height > 0 ? { extrudedHeight: height } : {}),
+            material: C.Color.fromCssColorString('#c7b9a8').withAlpha(0.88),
+            outline: true,
+            outlineColor: C.Color.fromCssColorString('#f4eadb').withAlpha(0.46),
+          },
+          properties: { buildingName: tags.name || tags['addr:housenumber'] || 'OpenStreetMap building', buildingType: tags.building, heightSource: tags.height ? 'OSM height tag' : levels > 0 ? 'OSM floor count estimate' : 'footprint only' },
+        });
+        osmBuildingEntities.current.push(building);
+      } else if (tags.highway) {
         const foot = ['footway', 'path', 'pedestrian', 'steps', 'living_street'].includes(tags.highway);
         const roadColor = foot ? '#b7c5d4' : '#c5cbd3';
         const road = v.entities.add({
@@ -737,9 +712,6 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
               }
               void loadKigaliBuildings(v, C, roadAbort.current?.signal || new AbortController().signal).catch((e) => {
                 if (e.name !== 'AbortError') console.warn('[Discover Rwanda] Kigali buildings viewport:', e);
-              });
-              void loadNationalBuildings(v, C, roadAbort.current?.signal || new AbortController().signal).catch((e) => {
-                if (e.name !== 'AbortError') console.warn('[Discover Rwanda] national buildings viewport:', e);
               });
               void loadOsmStreetsWaterAndLife(v, C, roadAbort.current?.signal || new AbortController().signal).catch((e) => {
                 if (e.name !== 'AbortError') console.warn('[Discover Rwanda] detailed OSM viewport:', e);
