@@ -1,0 +1,6 @@
+{
+  "name": "Rwanda Racing X",
+  "description": "Open-world 3D Rwanda racing and foot exploration across Kigali and all four provinces, paired with a live Google Maps Rwanda Atlas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

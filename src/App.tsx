@@ -1,0 +1,819 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  Car,
+  CloudRain,
+  Footprints,
+  MapPin,
+  Pause,
+  Play,
+  RotateCcw,
+  Sun,
+  Volume2,
+  VolumeX,
+  Wrench,
+} from 'lucide-react';
+import { GameEngine } from './game/GameEngine';
+import { TRACKS, TOTAL_LANDMARKS, getCarById, getTrackById } from './game/data';
+import { HudSnapshot, SaveData, TrackId } from './game/types';
+import { formatRaceTime, formatRwf, loadSaveData, persistSaveData } from './game/storage';
+import { Minimap } from './components/Minimap';
+import { GarageModal } from './components/GarageModal';
+import { RwandaAtlasModal } from './components/RwandaAtlasModal';
+
+const INITIAL_HUD: HudSnapshot = {
+  gameState: 'title',
+  playMode: 'race',
+  controlMode: 'car',
+  cameraMode: 'chase',
+  trackId: 'kigali_sprint',
+  timeOfDay: 'golden',
+  weather: 'clear',
+  speedKmh: 0,
+  gear: 1,
+  rpmRatio: 0.15,
+  nitroPct: 100,
+  isBoosting: false,
+  isDrifting: false,
+  driftScore: 0,
+  totalDriftScore: 0,
+  damagePct: 0,
+  onRoad: true,
+  position: 1,
+  totalRacers: 4,
+  lap: 1,
+  totalLaps: 2,
+  raceTime: 0,
+  countdown: 0,
+  nearCar: false,
+  nearLandmark: null,
+  discoveredCount: 0,
+  totalLandmarks: TOTAL_LANDMARKS,
+  toast: null,
+  creditsRwf: 150000,
+  result: null,
+};
+
+function RwandaEmblem() {
+  return (
+    <svg
+      viewBox="0 0 430 112"
+      className="w-[310px] sm:w-[400px] h-auto"
+      role="img"
+      aria-label="Rwanda Racing X"
+    >
+      {/* Stylized sunlit hill crest silhouette + tricolor accent bar */}
+      <path
+        d="M8 28 L34 12 L58 24 L82 8 L108 26 L132 16 L156 28 Z"
+        fill="rgba(255,255,255,0.22)"
+      />
+      <rect x="8" y="32" width="128" height="4" fill="#00A1DE" />
+      <rect x="140" y="32" width="128" height="4" fill="#FAD201" />
+      <rect x="272" y="32" width="128" height="4" fill="#20603D" />
+      <text
+        x="8"
+        y="74"
+        fill="#ffffff"
+        fontFamily="Chakra Petch, sans-serif"
+        fontWeight="700"
+        fontSize="40"
+        letterSpacing="2"
+      >
+        RWANDA
+      </text>
+      <text
+        x="194"
+        y="74"
+        fill="#f59e0b"
+        fontFamily="Chakra Petch, sans-serif"
+        fontWeight="700"
+        fontSize="40"
+        letterSpacing="2"
+      >
+        RACING
+      </text>
+      <text
+        x="360"
+        y="74"
+        fill="#38bdf8"
+        fontFamily="Chakra Petch, sans-serif"
+        fontWeight="700"
+        fontStyle="italic"
+        fontSize="44"
+      >
+        X
+      </text>
+      <text
+        x="9"
+        y="98"
+        fill="rgba(226,232,240,0.9)"
+        fontFamily="Plus Jakarta Sans, sans-serif"
+        fontWeight="600"
+        fontSize="11.5"
+        letterSpacing="2.8"
+      >
+        OPEN WORLD EDITION · KIGALI &amp; PROVINCES
+      </text>
+    </svg>
+  );
+}
+
+export default function App() {
+  const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<GameEngine | null>(null);
+
+  const [save, setSave] = useState<SaveData>(() => loadSaveData());
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [garageOpen, setGarageOpen] = useState(false);
+  const [atlasOpen, setAtlasOpen] = useState(false);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [webglError, setWebglError] = useState<string | null>(null);
+  const [selectedTitleTrack, setSelectedTitleTrack] = useState<TrackId>('kigali_sprint');
+
+  const saveRef = useRef(save);
+  saveRef.current = save;
+
+  const updateSave = (next: SaveData) => {
+    setSave(next);
+    persistSaveData(next);
+    engineRef.current?.updateSave(next);
+  };
+
+  useEffect(() => {
+    const onQuota = () => setQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+  }, []);
+
+  useEffect(() => {
+    if (!canvasMountRef.current) return;
+    const engine = new GameEngine(canvasMountRef.current, saveRef.current, {
+      onHudUpdate: (snap) => setHud(snap),
+      onSaveUpdate: (next) => {
+        setSave(next);
+        persistSaveData(next);
+      },
+      onWebglError: (msg) => setWebglError(msg),
+    });
+    engineRef.current = engine;
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      const mode = params.get('mode') === 'explore' ? 'explore' : 'race';
+      if (mode === 'explore') engine.startExplore();
+      else engine.startRace();
+    }
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  const currentTrack = getTrackById(hud.trackId);
+  const currentCar = getCarById(save.selectedCar);
+  const minimapState = engineRef.current?.getMinimapState() ?? {
+    playerX: 0,
+    playerZ: 0,
+    playerHeading: 0,
+    onFoot: false,
+    carX: 0,
+    carZ: 0,
+    ai: [],
+  };
+  const curve = engineRef.current?.getTrackCurve() ?? null;
+
+  const handleSelectTrackFromTitle = (id: TrackId) => {
+    setSelectedTitleTrack(id);
+    engineRef.current?.loadTrack(id);
+  };
+
+  const handleAtlasLaunch = (id: TrackId, mode: 'race' | 'explore') => {
+    setSelectedTitleTrack(id);
+    if (mode === 'explore') engineRef.current?.startExplore(id);
+    else engineRef.current?.startRace(id);
+  };
+
+  const blurAndRun = (e: React.MouseEvent<HTMLButtonElement>, fn: () => void) => {
+    e.currentTarget.blur();
+    fn();
+  };
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-[#081016]">
+      {/* Dedicated isolated WebGL canvas host */}
+      <div
+        ref={canvasMountRef}
+        data-testid="game-canvas-host"
+        className="absolute inset-0 w-full h-full"
+      />
+
+      {/* WebGL fallback notice if unavailable */}
+      {webglError && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-[#081016] p-8 text-center">
+          <div className="max-w-md border border-white/15 bg-[#0f172a] rounded-xl p-6">
+            <h1 className="font-display text-2xl font-bold text-white mb-2">Rwanda Racing X</h1>
+            <p className="text-sm text-slate-300">{webglError}</p>
+          </div>
+        </div>
+      )}
+
+      {/* Conditional Google Maps demo quota banner (only shown when event fires) */}
+      {quotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm flex items-center justify-center gap-3">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+          <button
+            type="button"
+            onClick={() => setQuotaExceeded(false)}
+            className="text-xs font-bold underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* ======================== TITLE SCREEN ======================== */}
+      {hud.gameState === 'title' && (
+        <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-6 sm:p-10 bg-gradient-to-r from-[#060d14]/82 via-[#060d14]/35 to-transparent">
+          <div className="flex items-start justify-between gap-4">
+            <div className="pointer-events-auto max-w-lg">
+              <RwandaEmblem />
+              <div className="mt-5 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  data-start="true"
+                  onClick={(e) =>
+                    blurAndRun(e, () => engineRef.current?.startRace(selectedTitleTrack))
+                  }
+                  className="px-7 py-3 rounded-lg bg-amber-500 text-slate-950 font-display font-bold text-base tracking-wide hover:bg-amber-400 transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap shadow-lg"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  Race Now
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) =>
+                    blurAndRun(e, () => engineRef.current?.startExplore(selectedTitleTrack))
+                  }
+                  className="px-5 py-3 rounded-lg bg-[#0d1924]/90 border border-white/25 text-white font-display font-semibold text-base hover:bg-[#162838] transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                >
+                  <Footprints className="w-4 h-4 text-emerald-400" />
+                  Explore
+                </button>
+              </div>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={(e) => blurAndRun(e, () => setAtlasOpen(true))}
+                  className="px-4 py-2 rounded-lg bg-[#0d1924]/85 border border-white/20 text-slate-100 text-xs font-semibold hover:bg-[#162838] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <MapPin className="w-3.5 h-3.5 text-sky-400" />
+                  Rwanda Map
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => blurAndRun(e, () => setGarageOpen(true))}
+                  className="px-4 py-2 rounded-lg bg-[#0d1924]/85 border border-white/20 text-slate-100 text-xs font-semibold hover:bg-[#162838] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Wrench className="w-3.5 h-3.5 text-amber-400" />
+                  Garage
+                </button>
+              </div>
+            </div>
+
+            <div className="hidden sm:block text-right hud-text-shadow">
+              <div className="text-[11px] uppercase tracking-widest text-slate-300">
+                Active Car · {formatRwf(save.creditsRwf)}
+              </div>
+              <div className="font-display text-lg font-bold text-white">{currentCar.name}</div>
+              <div className="text-xs text-slate-300">
+                Landmarks {save.discoveredLandmarks.length}/{TOTAL_LANDMARKS} · Wins {save.careerWins}
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom destination selector strip + flat controls hint */}
+          <div className="space-y-3">
+            <div className="pointer-events-auto flex gap-2 overflow-x-auto custom-scroll pb-1">
+              {TRACKS.map((t) => {
+                const active = selectedTitleTrack === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={(e) => blurAndRun(e, () => handleSelectTrackFromTitle(t.id))}
+                    className={`shrink-0 text-left px-3.5 py-2.5 rounded-lg border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-amber-500/20 border-amber-400 text-white'
+                        : 'bg-[#081016]/82 border-white/15 text-slate-300 hover:bg-[#11202c]'
+                    }`}
+                  >
+                    <div className="font-display font-bold text-xs tracking-wide whitespace-nowrap">
+                      {t.name}
+                    </div>
+                    <div className="text-[11px] text-slate-300/85 whitespace-nowrap">
+                      {t.region} · {t.difficulty}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="text-xs text-slate-200/85 hud-text-shadow tracking-wide">
+              WASD / Arrows Drive · Shift Nitro · Space Drift / Jump · F Exit or Enter Car · C Camera · M Mute
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ======================== PLAYING HUD ======================== */}
+      {hud.gameState === 'playing' && (
+        <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-3 sm:p-5">
+          {/* Top row: minimal corner clusters */}
+          <div className="flex items-start justify-between gap-3">
+            {/* Top-left race/explore telemetry */}
+            <div className="rounded-xl bg-[#081016]/82 border border-white/15 px-3.5 py-2 shadow-lg">
+              <div className="text-[11px] font-semibold text-amber-400 tracking-wide whitespace-nowrap">
+                {currentTrack.name} · {currentTrack.region}
+              </div>
+              {hud.playMode === 'race' ? (
+                <div className="flex items-baseline gap-4 mt-0.5">
+                  <div>
+                    <span className="text-[10px] uppercase text-slate-400 mr-1">Pos</span>
+                    <span
+                      data-testid="hud-position"
+                      className="font-display text-2xl font-bold text-white font-mono-num"
+                    >
+                      {hud.position}
+                      <span className="text-xs text-slate-400">/{hud.totalRacers}</span>
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase text-slate-400 mr-1">Lap</span>
+                    <span
+                      data-testid="hud-lap"
+                      className="font-display text-2xl font-bold text-white font-mono-num"
+                    >
+                      {hud.lap}
+                      <span className="text-xs text-slate-400">/{hud.totalLaps}</span>
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase text-slate-400 mr-1">Time</span>
+                    <span className="font-mono-num text-sm font-bold text-sky-300">
+                      {formatRaceTime(hud.raceTime)}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-baseline gap-4 mt-0.5">
+                  <div className="text-xs font-semibold text-emerald-400">
+                    {hud.controlMode === 'foot' ? 'On Foot' : 'Driving'}
+                  </div>
+                  <div className="text-xs text-slate-200 font-mono-num">
+                    Landmarks {hud.discoveredCount}/{hud.totalLandmarks}
+                  </div>
+                  <div className="text-xs text-amber-300 font-mono-num">
+                    {formatRwf(hud.creditsRwf)}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Top-right utility icon buttons */}
+            <div className="pointer-events-auto flex flex-wrap justify-end gap-1.5">
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Open Rwanda Google Map"
+                title="Rwanda Map"
+                onClick={(e) => blurAndRun(e, () => setAtlasOpen(true))}
+                className="w-9 h-9 rounded-lg bg-[#081016]/85 border border-white/15 text-sky-300 hover:bg-[#132330] flex items-center justify-center cursor-pointer"
+              >
+                <MapPin className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={hud.controlMode === 'car' ? 'Exit Car (F)' : 'Enter Car (F)'}
+                title={hud.controlMode === 'car' ? 'Exit Car [F]' : 'Enter Car [F]'}
+                onClick={(e) => blurAndRun(e, () => engineRef.current?.toggleEnterExitCar())}
+                className="w-9 h-9 rounded-lg bg-[#081016]/85 border border-white/15 text-emerald-300 hover:bg-[#132330] flex items-center justify-center cursor-pointer"
+              >
+                {hud.controlMode === 'car' ? (
+                  <Footprints className="w-4 h-4" />
+                ) : (
+                  <Car className="w-4 h-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Switch Camera (C)"
+                title="Camera [C]"
+                onClick={(e) => blurAndRun(e, () => engineRef.current?.cycleCamera())}
+                className="w-9 h-9 rounded-lg bg-[#081016]/85 border border-white/15 text-slate-200 hover:bg-[#132330] flex items-center justify-center cursor-pointer"
+              >
+                <Camera className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Cycle Time of Day"
+                title={`Time: ${hud.timeOfDay}`}
+                onClick={(e) => blurAndRun(e, () => engineRef.current?.cycleTimeOfDay())}
+                className="w-9 h-9 rounded-lg bg-[#081016]/85 border border-white/15 text-amber-300 hover:bg-[#132330] flex items-center justify-center cursor-pointer"
+              >
+                <Sun className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Cycle Weather"
+                title={`Weather: ${hud.weather}`}
+                onClick={(e) => blurAndRun(e, () => engineRef.current?.cycleWeather())}
+                className="w-9 h-9 rounded-lg bg-[#081016]/85 border border-white/15 text-slate-200 hover:bg-[#132330] flex items-center justify-center cursor-pointer"
+              >
+                <CloudRain className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={save.muted ? 'Unmute Audio' : 'Mute Audio'}
+                title="Mute [M]"
+                onClick={(e) => blurAndRun(e, () => engineRef.current?.toggleMute())}
+                className="w-9 h-9 rounded-lg bg-[#081016]/85 border border-white/15 text-slate-200 hover:bg-[#132330] flex items-center justify-center cursor-pointer"
+              >
+                {save.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Pause Game (P)"
+                title="Pause [P]"
+                onClick={(e) => blurAndRun(e, () => engineRef.current?.togglePause())}
+                className="w-9 h-9 rounded-lg bg-[#081016]/85 border border-white/15 text-white hover:bg-[#132330] flex items-center justify-center cursor-pointer"
+              >
+                <Pause className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Brief center race countdown only */}
+          {hud.countdown > 0 && (
+            <div className="flex flex-col items-center justify-center">
+              <div className="font-display text-7xl font-bold text-amber-400 hud-text-shadow">
+                {Math.min(3, Math.ceil(hud.countdown))}
+              </div>
+            </div>
+          )}
+
+          {/* Top-center transient event toast & drift indicator (clear of playfield center) */}
+          {(hud.toast || (hud.isDrifting && hud.driftScore > 15)) && (
+            <div className="absolute top-[76px] md:top-5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 max-w-[min(92vw,420px)] text-center">
+              {hud.isDrifting && hud.driftScore > 15 && (
+                <div className="font-display text-lg font-bold text-sky-300 hud-text-shadow">
+                  DRIFT +{hud.driftScore}
+                </div>
+              )}
+              {hud.toast && (
+                <div className="px-4 py-1.5 rounded-lg bg-[#081016]/88 border border-amber-400/40 text-xs font-semibold text-white">
+                  {hud.toast}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Bottom-center grounded interaction & landmark prompts (clear of character/car) */}
+          {((hud.nearCar && hud.controlMode === 'foot') || hud.nearLandmark) && (
+            <div className="absolute bottom-[74px] md:bottom-5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 max-w-[min(92vw,420px)] text-center">
+              {hud.nearCar && hud.controlMode === 'foot' && (
+                <div className="px-3.5 py-1.5 rounded-lg bg-emerald-950/90 border border-emerald-400/50 text-xs font-semibold text-emerald-200 whitespace-nowrap">
+                  Press F to enter {currentCar.name}
+                </div>
+              )}
+              {hud.nearLandmark && (
+                <div className="px-3.5 py-1 rounded-lg bg-[#081016]/88 border border-white/15 text-xs text-slate-200 whitespace-nowrap">
+                  <span className="font-semibold text-amber-300">{hud.nearLandmark.name}</span> ·{' '}
+                  {hud.nearLandmark.subtitle}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Bottom row: minimap + mobile touch controls + speedometer */}
+          <div className="flex items-end justify-between gap-3">
+            <div className="hidden sm:block">
+              <Minimap
+                curve={curve}
+                playerX={minimapState.playerX}
+                playerZ={minimapState.playerZ}
+                playerHeading={minimapState.playerHeading}
+                onFoot={minimapState.onFoot}
+                carX={minimapState.carX}
+                carZ={minimapState.carZ}
+                ai={minimapState.ai}
+                discovered={save.discoveredLandmarks}
+              />
+            </div>
+
+            {/* Compact touch controls on narrow screens */}
+            <div className="pointer-events-auto flex md:hidden items-center justify-between w-full gap-2">
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  aria-label="Steer Left"
+                  onPointerDown={() => engineRef.current?.setTouchInput({ left: true })}
+                  onPointerUp={() => engineRef.current?.setTouchInput({ left: false })}
+                  onPointerLeave={() => engineRef.current?.setTouchInput({ left: false })}
+                  className="w-12 h-12 rounded-xl bg-[#081016]/82 border border-white/25 text-white font-bold text-lg active:bg-amber-500 active:text-slate-950"
+                >
+                  ‹
+                </button>
+                <button
+                  type="button"
+                  aria-label="Steer Right"
+                  onPointerDown={() => engineRef.current?.setTouchInput({ right: true })}
+                  onPointerUp={() => engineRef.current?.setTouchInput({ right: false })}
+                  onPointerLeave={() => engineRef.current?.setTouchInput({ right: false })}
+                  className="w-12 h-12 rounded-xl bg-[#081016]/82 border border-white/25 text-white font-bold text-lg active:bg-amber-500 active:text-slate-950"
+                >
+                  ›
+                </button>
+              </div>
+              <div className="flex gap-1.5">
+                {hud.controlMode === 'car' ? (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="Nitro"
+                      onPointerDown={() => engineRef.current?.setTouchInput({ nitro: true })}
+                      onPointerUp={() => engineRef.current?.setTouchInput({ nitro: false })}
+                      onPointerLeave={() => engineRef.current?.setTouchInput({ nitro: false })}
+                      className="px-3 h-12 rounded-xl bg-sky-600/85 border border-sky-300/40 text-white text-xs font-bold"
+                    >
+                      NOS
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Brake"
+                      onPointerDown={() => engineRef.current?.setTouchInput({ backward: true })}
+                      onPointerUp={() => engineRef.current?.setTouchInput({ backward: false })}
+                      onPointerLeave={() => engineRef.current?.setTouchInput({ backward: false })}
+                      className="px-3 h-12 rounded-xl bg-red-700/85 border border-red-300/40 text-white text-xs font-bold"
+                    >
+                      BRK
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label="Jump"
+                    onPointerDown={() => engineRef.current?.setTouchInput({ jump: true })}
+                    onPointerUp={() => engineRef.current?.setTouchInput({ jump: false })}
+                    className="px-3.5 h-12 rounded-xl bg-emerald-700/85 border border-emerald-300/40 text-white text-xs font-bold"
+                  >
+                    JUMP
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="Accelerate"
+                  onPointerDown={() => engineRef.current?.setTouchInput({ forward: true })}
+                  onPointerUp={() => engineRef.current?.setTouchInput({ forward: false })}
+                  onPointerLeave={() => engineRef.current?.setTouchInput({ forward: false })}
+                  className="px-4 h-12 rounded-xl bg-amber-500/95 text-slate-950 text-xs font-bold"
+                >
+                  GAS
+                </button>
+              </div>
+            </div>
+
+            {/* Bottom-right Speedometer / Nitro cluster (desktop) */}
+            {hud.controlMode === 'car' ? (
+              <div className="hidden sm:block rounded-xl bg-[#081016]/85 border border-white/15 px-4 py-3 min-w-[190px] shadow-lg">
+                <div className="flex items-end justify-between gap-3">
+                  <div>
+                    <span
+                      data-testid="hud-speed"
+                      className="font-display text-4xl font-bold text-white leading-none font-mono-num"
+                    >
+                      {hud.speedKmh}
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-400 ml-1">KM/H</span>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[10px] uppercase text-slate-400">Gear</div>
+                    <div className="font-display text-xl font-bold text-amber-400 leading-none">
+                      {hud.gear === 0 ? 'R' : hud.gear}
+                    </div>
+                  </div>
+                </div>
+                {/* RPM bar */}
+                <div className="mt-2 h-1.5 w-full bg-white/10 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-75 ${
+                      hud.rpmRatio > 0.85 ? 'bg-red-500' : 'bg-amber-400'
+                    }`}
+                    style={{ width: `${Math.round(hud.rpmRatio * 100)}%` }}
+                  />
+                </div>
+                {/* Nitro bar */}
+                <div className="mt-2 flex items-center justify-between text-[10px] uppercase text-slate-400 mb-0.5">
+                  <span>Nitro [Shift]</span>
+                  <span className="font-mono-num text-sky-300">{hud.nitroPct}%</span>
+                </div>
+                <div className="h-2 w-full bg-white/10 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-75 ${
+                      hud.isBoosting ? 'bg-cyan-300' : 'bg-sky-500'
+                    }`}
+                    style={{ width: `${hud.nitroPct}%` }}
+                  />
+                </div>
+                {!hud.onRoad && (
+                  <div className="mt-1.5 text-[10px] font-semibold text-amber-400 uppercase tracking-wide">
+                    Off-road terrain
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="hidden sm:block rounded-xl bg-[#081016]/85 border border-emerald-400/30 px-4 py-3 text-right">
+                <div className="text-[10px] uppercase tracking-wider text-emerald-400">
+                  Exploration Mode
+                </div>
+                <div className="font-display text-lg font-bold text-white">On Foot</div>
+                <div className="text-[11px] text-slate-300 mt-0.5">
+                  WASD Walk · Shift Run · Space Jump · Q/E Turn
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ======================== PAUSE MODAL ======================== */}
+      {hud.gameState === 'paused' && (
+        <div
+          className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Game Paused"
+        >
+          <div className="w-full max-w-sm rounded-xl bg-[#0c141c] border border-white/15 p-6 text-center shadow-2xl">
+            <h2 className="font-display text-2xl font-bold text-white mb-1">Paused</h2>
+            <p className="text-xs text-slate-400 mb-5">
+              {currentTrack.name} · {currentCar.name}
+            </p>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.togglePause()}
+                className="w-full py-2.5 rounded-lg bg-amber-500 text-slate-950 font-display font-bold hover:bg-amber-400 cursor-pointer"
+              >
+                Resume
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.restart()}
+                className="w-full py-2.5 rounded-lg bg-white/10 text-white font-semibold text-sm hover:bg-white/15 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                Restart
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  engineRef.current?.togglePause();
+                  setGarageOpen(true);
+                }}
+                className="w-full py-2.5 rounded-lg bg-white/10 text-white font-semibold text-sm hover:bg-white/15 cursor-pointer"
+              >
+                Garage
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  engineRef.current?.togglePause();
+                  setAtlasOpen(true);
+                }}
+                className="w-full py-2.5 rounded-lg bg-white/10 text-white font-semibold text-sm hover:bg-white/15 cursor-pointer"
+              >
+                Rwanda Map
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.goToTitle()}
+                className="w-full py-2 text-xs text-slate-400 hover:text-white cursor-pointer"
+              >
+                Return to Title
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ======================== RACE FINISH MODAL ======================== */}
+      {hud.gameState === 'gameover' && hud.result && (
+        <div
+          className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Race Results"
+        >
+          <div className="w-full max-w-md rounded-xl bg-[#0c141c] border border-white/15 p-6 text-center shadow-2xl">
+            <div className="text-xs uppercase tracking-widest text-amber-400 font-semibold">
+              {hud.result.won ? 'Victory' : 'Race Complete'}
+            </div>
+            <h2 className="font-display text-4xl font-bold text-white mt-1">
+              {hud.result.position === 1
+                ? '1st Place'
+                : hud.result.position === 2
+                ? '2nd Place'
+                : hud.result.position === 3
+                ? '3rd Place'
+                : `${hud.result.position}th Place`}
+            </h2>
+            <p className="text-xs text-slate-400 mt-1">{currentTrack.name}</p>
+
+            <div className="grid grid-cols-3 gap-2 my-5">
+              <div className="p-3 rounded-lg bg-white/[0.04] border border-white/10">
+                <div className="text-[10px] uppercase text-slate-400">Time</div>
+                <div className="font-mono-num text-sm font-bold text-white mt-0.5">
+                  {formatRaceTime(hud.result.timeSec)}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-white/[0.04] border border-white/10">
+                <div className="text-[10px] uppercase text-slate-400">Best</div>
+                <div className="font-mono-num text-sm font-bold text-sky-300 mt-0.5">
+                  {hud.result.bestTimeSec ? formatRaceTime(hud.result.bestTimeSec) : '--'}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-white/[0.04] border border-white/10">
+                <div className="text-[10px] uppercase text-slate-400">Earned</div>
+                <div className="font-mono-num text-xs font-bold text-amber-400 mt-1">
+                  +{formatRwf(hud.result.rewardRwf + hud.result.driftBonusRwf)}
+                </div>
+              </div>
+            </div>
+
+            {hud.result.isNewBest && (
+              <div className="text-xs font-semibold text-emerald-400 mb-3">
+                New personal best lap record!
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                data-start="true"
+                onClick={() => engineRef.current?.startRace(hud.trackId)}
+                className="flex-1 py-2.5 rounded-lg bg-amber-500 text-slate-950 font-display font-bold hover:bg-amber-400 cursor-pointer"
+              >
+                Race Again
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.startExplore(hud.trackId)}
+                className="flex-1 py-2.5 rounded-lg bg-white/10 text-white font-semibold text-sm hover:bg-white/15 cursor-pointer"
+              >
+                Explore Map
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => engineRef.current?.goToTitle()}
+              className="mt-3 text-xs text-slate-400 hover:text-white cursor-pointer"
+            >
+              Back to Title
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Garage & Google Maps Rwanda Atlas modals */}
+      <GarageModal
+        open={garageOpen}
+        save={save}
+        onUpdateSave={updateSave}
+        onClose={() => setGarageOpen(false)}
+      />
+      <RwandaAtlasModal
+        open={atlasOpen}
+        currentTrackId={hud.trackId}
+        onClose={() => setAtlasOpen(false)}
+        onSelectTrack={handleAtlasLaunch}
+      />
+    </div>
+  );
+}
