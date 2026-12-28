@@ -337,7 +337,7 @@ export function RwandaSoftwareWorld(props: Props) {
     };
 
     type Projected = { x: number; y: number; depth: number };
-    type Vertex = { geo: GeoPoint; east: number; north: number; elevation: number; projected: Projected | null };
+    type Vertex = { geo: GeoPoint; elevation: number; projected: Projected | null };
 
     const drawFrame = (now: number) => {
       const state = propsRef.current;
