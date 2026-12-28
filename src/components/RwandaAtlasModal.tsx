@@ -644,6 +644,15 @@ export function RwandaAtlasModal({
 
           <div className="flex-1 min-h-[260px] flex flex-col">
             <div className="flex-1 min-h-0 relative">
+              <div className="absolute bottom-3 left-3 z-10 pointer-events-none rounded-lg border border-white/15 bg-[#07111d]/90 px-3 py-2 shadow-xl backdrop-blur-sm">
+                <div className="text-[9px] font-bold uppercase tracking-[0.18em] text-slate-300 mb-1.5">Live Rwanda GIS layers</div>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-100">
+                  <span className="flex items-center gap-1.5"><i className="w-3 h-0.5 bg-amber-400 rounded-full" /> National roads</span>
+                  <span className="flex items-center gap-1.5"><i className="w-3 h-0.5 bg-slate-100 rounded-full" /> District roads</span>
+                  <span className="flex items-center gap-1.5"><i className="w-3 h-0.5 bg-sky-400 rounded-full" /> District boundaries</span>
+                </div>
+                <div className="mt-1.5 text-[9px] text-slate-400">Roads: GeoData Rwanda · Boundaries: NISR 2022</div>
+              </div>
               {MAPS_API_KEY ? (
                 <APIProvider
                   apiKey={MAPS_API_KEY}
