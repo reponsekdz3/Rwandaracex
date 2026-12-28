@@ -144,7 +144,7 @@ async function geocode(query: string, key: string): Promise<GeoPoint> {
     if (gazetteer.ok) {
       const data = await gazetteer.json();
       const feature = data.features?.[0];
-      const ring = feature?.geometry?.coordinates?.[0];
+      const ring = feature?.geometry?.type === 'MultiPolygon' ? feature?.geometry?.coordinates?.[0]?.[0] : feature?.geometry?.coordinates?.[0];
       if (Array.isArray(ring) && ring.length) {
         const center = ring.reduce((acc: { lng: number; lat: number }, point: number[]) => ({
           lng: acc.lng + Number(point[0]) / ring.length,
@@ -647,7 +647,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
   return (
     <div className={'fixed inset-0 z-[80] bg-[#071019] text-white ' + (open ? '' : 'hidden')}>
       <div ref={host} className="absolute inset-0" />
-      {weatherReport && weatherReport.rain > 0.15 && <div aria-hidden="true" className="absolute inset-0 z-[2] pointer-events-none opacity-70" style={{ backgroundImage: 'repeating-linear-gradient(105deg, transparent 0px, transparent 11px, rgba(190,220,255,.36) 12px, transparent 13px)', backgroundSize: '38px 52px', animation: 'rwanda-rain-fall 420ms linear infinite', opacity: Math.min(0.72, 0.18 + weatherReport.rain * 0.22) }} />}
+      {weatherReport && (weatherReport.rain > 0.15 || weatherReport.code >= 51 && weatherReport.code <= 82 || weatherReport.code >= 95) && <div aria-hidden="true" className="absolute inset-0 z-[2] pointer-events-none opacity-70" style={{ backgroundImage: 'repeating-linear-gradient(105deg, transparent 0px, transparent 11px, rgba(190,220,255,.36) 12px, transparent 13px)', backgroundSize: '38px 52px', animation: 'rwanda-rain-fall 420ms linear infinite', opacity: Math.min(0.72, 0.18 + weatherReport.rain * 0.22) }} />}
       {weatherReport && weatherReport.humidity > 82 && <div aria-hidden="true" className="absolute inset-0 z-[1] pointer-events-none" style={{ background: 'linear-gradient(180deg, rgba(205,220,230,.08), rgba(205,220,230,.02) 55%, rgba(205,220,230,.1))', opacity: Math.min(0.42, (weatherReport.humidity - 82) * 0.018) }} />}
       <style>{'@keyframes rwanda-rain-fall { from { background-position: 0 0; } to { background-position: -12px 52px; } }'}</style>
       <div className="absolute inset-0 z-[3] pointer-events-none bg-gradient-to-b from-[#071019]/65 via-transparent to-[#071019]/45" />
