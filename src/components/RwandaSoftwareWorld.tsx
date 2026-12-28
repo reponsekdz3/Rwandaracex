@@ -27,6 +27,8 @@ interface Props {
   weather: { rain: number; code: number; cloud: number } | null;
   onTelemetry: (speedKmh: number, heading: number, elevation: number) => void;
   onStatus: (message: string) => void;
+  onFollowingChange: (following: boolean) => void;
+  onRouteRemaining: (meters: number) => void;
 }
 
 const TERRARIUM = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
@@ -244,7 +246,6 @@ export function RwandaSoftwareWorld(props: Props) {
       if (patchLoading || !alive) return;
       patchLoading = true;
       const p = propsRef.current.playerRef.current;
-      const requestedCenter = tileFor(p.lat, p.lng, zoom);
       propsRef.current.onStatus('Building terrain from open elevation tiles · zoom ' + zoom + '…');
       try {
         const next = await loadTerrainPatch(p.lat, p.lng, zoom);
@@ -341,7 +342,7 @@ export function RwandaSoftwareWorld(props: Props) {
     const drawFrame = (now: number) => {
       const state = propsRef.current;
       const player = state.playerRef.current;
-      const terrainZoom = state.cameraView === 'aerial' ? 9 : 12;
+      const terrainZoom = state.cameraView === 'aerial' ? 9 : 14;
       if (!patch && !patchLoading) void requestPatch(terrainZoom);
       if (now - lastPatchCheck > 1400 && !patchLoading) {
         const center = tileFor(player.lat, player.lng, terrainZoom);
@@ -387,6 +388,7 @@ export function RwandaSoftwareWorld(props: Props) {
         }
         if (state.routeIndexRef.current >= state.routeRef.current.length) {
           state.followingRef.current = false;
+          state.onFollowingChange(false);
           state.onStatus('You have reached your destination.');
         }
       } else if (forward) {
@@ -401,6 +403,15 @@ export function RwandaSoftwareWorld(props: Props) {
         if (elevation !== null) lastGround = elevation;
         state.onTelemetry((forward || state.followingRef.current) ? Math.round(speed * 3.6) : 0,
           Math.round((((player.heading * 180 / Math.PI) % 360) + 360) % 360), Math.round(lastGround));
+        if (state.followingRef.current && state.routeRef.current.length > 1) {
+          let remaining = 0;
+          const startIndex = Math.min(state.routeRef.current.length - 1, state.routeIndexRef.current);
+          remaining += distanceMeters(player, state.routeRef.current[startIndex]);
+          for (let i = startIndex; i < state.routeRef.current.length - 1; i++) {
+            remaining += distanceMeters(state.routeRef.current[i], state.routeRef.current[i + 1]);
+          }
+          state.onRouteRemaining(remaining);
+        }
       }
 
       if (now - lastRender < 82) {
@@ -455,7 +466,7 @@ export function RwandaSoftwareWorld(props: Props) {
         };
       };
 
-      const grid = width < 720 ? 40 : 56;
+      const grid = width < 720 ? (aerial ? 46 : 56) : (aerial ? 80 : 84);
       const vertices: Vertex[][] = [];
       const half = patch.width - 1;
       const minElevation = 500, maxElevation = 4700;
@@ -467,10 +478,7 @@ export function RwandaSoftwareWorld(props: Props) {
           const geo = pixelToGeo(px, py, patch.zoom);
           const elevation = sampleHeight(patch, geo.lat, geo.lng) ?? ground;
           const projected = project(geo, elevation);
-          const world = tileFor(geo.lat, geo.lng, patch.zoom);
-          const east = (world.x * TILE_SIZE - tileFor(cameraLatLng.lat, cameraLatLng.lng, patch.zoom).x * TILE_SIZE) * (Math.cos(cameraLatLng.lat * Math.PI / 180) * 2 * Math.PI * EARTH_RADIUS / (2 ** patch.zoom * TILE_SIZE) / (2 * Math.PI * EARTH_RADIUS / (2 ** patch.zoom * TILE_SIZE)));
-          const north = (cameraLatLng.lat - geo.lat) * 110540;
-          line.push({ geo, east, north, elevation, projected });
+          line.push({ geo, elevation, projected });
         }
         vertices.push(line);
       }
@@ -672,7 +680,7 @@ export function RwandaSoftwareWorld(props: Props) {
       raf = requestAnimationFrame(drawFrame);
     };
 
-    void requestPatch(12);
+    void requestPatch(14);
     void loadOSM();
     raf = requestAnimationFrame(drawFrame);
     return () => {
