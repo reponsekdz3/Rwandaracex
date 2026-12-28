@@ -13,6 +13,8 @@ const MAPS_KEY = (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY as string | 
 const CESIUM_VERSION = '1.144';
 const ROAD_SERVICE = 'https://geodata.rw/server/rest/services/basemap/Road_network/MapServer/0/query';
 const KIGALI_BUILDINGS = 'https://services7.arcgis.com/htgaiKX6RV2DDGgK/ArcGIS/rest/services/Kigali_Building_Use__Parcels_Zoning/FeatureServer/0/query';
+// Rwanda Space Agency national building-footprint layer; viewport queries keep payloads bounded.
+const RWANDA_BUILDINGS = 'https://gh.space.gov.rw/server/rest/services/Hosted/Building_Footprint/FeatureServer/0/query';
 const OSM_OVERPASS = 'https://overpass-api.de/api/interpreter';
 const PEDESTRIAN_MODEL = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMan/glTF-Binary/CesiumMan.glb';
 const DISTRICT_SERVICE = 'https://gis-server.statistics.gov.rw/server/rest/services/Hosted/District_Boundary_2022/FeatureServer/0/query';
@@ -201,6 +203,8 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
   const roadSource = useRef<any>(null);
   const buildingSource = useRef<any>(null);
   const buildingExtent = useRef('');
+  const nationalBuildingSource = useRef<any>(null);
+  const nationalBuildingExtent = useRef('');
   const osmRoadEntities = useRef<any[]>([]);
   const waterEntities = useRef<any[]>([]);
   const ambientActors = useRef<Array<{ entity: any; path: GeoPoint[]; distance: number; speed: number; kind: 'person' | 'vehicle' }>>([]);
@@ -366,7 +370,6 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
     if (west < 29.72 || east > 30.04 || south < -2.08 || north > -1.78 || east - west > 0.09 || north - south > 0.09) return;
     const extent = [west, south, east, north].map((n) => n.toFixed(4)).join(',');
     if (buildingExtent.current === extent) return;
-    buildingExtent.current = extent;
     const params = new URLSearchParams({
       where: '1=1', outFields: '*', returnGeometry: 'true', outSR: '4326',
       inSR: '4326', geometry: extent, geometryType: 'esriGeometryEnvelope',
@@ -394,7 +397,49 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
     });
     if (buildingSource.current) v.dataSources.remove(buildingSource.current, true);
     buildingSource.current = source;
+    buildingExtent.current = extent;
     await v.dataSources.add(source);
+  };
+
+  // Outside Kigali, use the Rwanda Space Agency's nationwide extracted footprints.
+  // Footprints are real mapped geometry; heights are extruded only when supplied by the source.
+  const loadNationalBuildings = async (v: any, C: any, signal: AbortSignal) => {
+    const rect = v.camera.computeViewRectangle(C.Ellipsoid.WGS84);
+    if (!rect) return;
+    const west = C.Math.toDegrees(rect.west), south = C.Math.toDegrees(rect.south);
+    const east = C.Math.toDegrees(rect.east), north = C.Math.toDegrees(rect.north);
+    if (west < 28.86 || east > 30.89 || south < -2.84 || north > -1.04) return;
+    if (east - west > 0.045 || north - south > 0.045) return;
+    // Kigali has a more detailed, separately validated building-use dataset.
+    if (west < 30.04 && east > 29.72 && south < -1.78 && north > -2.08) return;
+    const extent = [west, south, east, north].map((n) => n.toFixed(4)).join(',');
+    if (nationalBuildingExtent.current === extent) return;
+    const params = new URLSearchParams({
+      where: '1=1', outFields: '*', returnGeometry: 'true', outSR: '4326',
+      inSR: '4326', geometry: extent, geometryType: 'esriGeometryEnvelope',
+      spatialRel: 'esriSpatialRelIntersects', resultRecordCount: '1500', f: 'geojson',
+    });
+    const response = await fetch(RWANDA_BUILDINGS + '?' + params.toString(), { signal });
+    if (!response.ok) throw new Error('Rwanda national building footprint service returned ' + response.status);
+    const data = await response.json();
+    if (data.error || !Array.isArray(data.features)) throw new Error(data.error?.message || 'Rwanda national building footprints unavailable.');
+    if (signal.aborted) return;
+    const source = await C.GeoJsonDataSource.load(data, { clampToGround: true });
+    if (signal.aborted) return;
+    source.entities.values.forEach((entity: any) => {
+      if (!entity.polygon) return;
+      const props = entity.properties?.getValue?.(C.JulianDate.now()) || {};
+      const heightKey = Object.keys(props).find((key) => /(^|_)(height|height_m|building_height)(_|$)/i.test(key) && Number.isFinite(Number(props[key])) && Number(props[key]) > 0);
+      if (heightKey) entity.polygon.extrudedHeight = Number(props[heightKey]);
+      entity.polygon.material = C.Color.fromCssColorString('#c8b9a5').withAlpha(0.76);
+      entity.polygon.outline = true;
+      entity.polygon.outlineColor = C.Color.fromCssColorString('#f1e8d9').withAlpha(0.28);
+    });
+    if (nationalBuildingSource.current) v.dataSources.remove(nationalBuildingSource.current, true);
+    nationalBuildingSource.current = source;
+    nationalBuildingExtent.current = extent;
+    await v.dataSources.add(source);
+    v.scene.requestRender();
   };
 
   const loadOsmStreetsWaterAndLife = async (v: any, C: any, signal: AbortSignal) => {
@@ -690,6 +735,12 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
                   if (e.name !== 'AbortError') console.warn('[Discover Rwanda] road viewport:', e);
                 });
               }
+              void loadKigaliBuildings(v, C, roadAbort.current?.signal || new AbortController().signal).catch((e) => {
+                if (e.name !== 'AbortError') console.warn('[Discover Rwanda] Kigali buildings viewport:', e);
+              });
+              void loadNationalBuildings(v, C, roadAbort.current?.signal || new AbortController().signal).catch((e) => {
+                if (e.name !== 'AbortError') console.warn('[Discover Rwanda] national buildings viewport:', e);
+              });
               (Object.keys(ADMIN_LAYERS) as AdminLayerKey[]).filter((key) => adminVisible[key]).forEach((key) => {
                 void loadAdminLayer(v, C, key, roadAbort.current?.signal || new AbortController().signal).catch((e) => {
                   if (e.name !== 'AbortError') console.warn('[Discover Rwanda] ' + key + ' viewport:', e);
