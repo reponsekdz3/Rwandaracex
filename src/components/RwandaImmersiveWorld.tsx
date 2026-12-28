@@ -615,7 +615,10 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
   return (
     <div className={'fixed inset-0 z-[80] bg-[#071019] text-white ' + (open ? '' : 'hidden')}>
       <div ref={host} className="absolute inset-0" />
-      <div className="absolute inset-0 pointer-events-none bg-gradient-to-b from-[#071019]/65 via-transparent to-[#071019]/45" />
+      {weatherReport && weatherReport.rain > 0.15 && <div aria-hidden="true" className="absolute inset-0 z-[2] pointer-events-none opacity-70" style={{ backgroundImage: 'repeating-linear-gradient(105deg, transparent 0px, transparent 11px, rgba(190,220,255,.36) 12px, transparent 13px)', backgroundSize: '38px 52px', animation: 'rwanda-rain-fall 420ms linear infinite', opacity: Math.min(0.72, 0.18 + weatherReport.rain * 0.22) }} />}
+      {weatherReport && weatherReport.humidity > 82 && <div aria-hidden="true" className="absolute inset-0 z-[1] pointer-events-none" style={{ background: 'linear-gradient(180deg, rgba(205,220,230,.08), rgba(205,220,230,.02) 55%, rgba(205,220,230,.1))', opacity: Math.min(0.42, (weatherReport.humidity - 82) * 0.018) }} />}
+      <style>{'@keyframes rwanda-rain-fall { from { background-position: 0 0; } to { background-position: -12px 52px; } }'}</style>
+      <div className="absolute inset-0 z-[3] pointer-events-none bg-gradient-to-b from-[#071019]/65 via-transparent to-[#071019]/45" />
       <header className="absolute top-0 inset-x-0 z-10 flex items-start justify-between gap-3 p-3 sm:p-5 pointer-events-none">
         <div className="pointer-events-auto max-w-[min(90vw,420px)] rounded-2xl border border-white/15 bg-[#071019]/85 backdrop-blur-xl px-4 py-3 shadow-2xl">
           <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.24em] text-emerald-300"><Compass className="w-3.5 h-3.5" /> Discover Rwanda</div>
@@ -644,7 +647,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
         <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.045] p-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-300">Live Rwanda weather</div>
-            <span className="text-[9px] text-emerald-300">Open-Meteo · live conditions</span>
+            <span className="text-[9px] text-emerald-300">Open-Meteo · current model estimate</span>
           </div>
           {weatherReport ? <>
             <div className="mt-1 flex items-end justify-between">
@@ -656,7 +659,7 @@ export function RwandaImmersiveWorld({ open, onClose }: { open: boolean; onClose
               <div className="rounded-md bg-black/20 p-1.5">Rain<br/><b className="text-white">{weatherReport.precipitation.toFixed(1)} mm</b></div>
               <div className="rounded-md bg-black/20 p-1.5">Wind<br/><b className="text-white">{Math.round(weatherReport.wind)} km/h</b></div>
             </div>
-            <div className="mt-1 text-[8px] text-slate-500">Updated {weatherReport.time.replace('T', ' ')} · local grid estimate</div>
+            <div className="mt-1 text-[8px] text-slate-500">Model time {weatherReport.time.replace('T', ' ')} · not a street sensor</div>
           </> : <div className="mt-2 text-[10px] text-slate-400">{weatherError || 'Fetching current weather for your location...'}</div>}
         </div>
         <div className="mt-3 border-t border-white/10 pt-3">
